@@ -2,6 +2,10 @@ function route(method, pattern, service, operation) {
   return {
     method,
     pattern,
+    template: pattern.source
+      .replace(/^\^|\$$/g, "")
+      .replaceAll("\\/", "/")
+      .replaceAll("[^/]+", "{id}"),
     invoke: () => service[operation](),
   };
 }

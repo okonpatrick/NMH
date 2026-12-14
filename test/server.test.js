@@ -1,14 +1,53 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { afterEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { loadConfig } from "../src/config.js";
-import { createApplication, createModuleServices, startServer } from "../src/server.js";
+import {
+  createApplication,
+  createLogger,
+  createModuleServices,
+  startServer,
+} from "../src/server.js";
 
 const servers = new Set();
+const quietLogger = { info() {}, warn() {}, error() {} };
+const serverEntry = fileURLToPath(new URL("../src/server.js", import.meta.url));
+
+function runStartup(environment) {
+  const childEnvironment = { ...process.env, ...environment };
+  for (const key of [
+    "APP_ENV",
+    "DATABASE_URL",
+    "HOST",
+    "PORT",
+    "LOG_LEVEL",
+    "MAX_REQUEST_BODY_BYTES",
+  ]) {
+    if (!(key in environment)) {
+      delete childEnvironment[key];
+    }
+  }
+  return spawnSync(process.execPath, [serverEntry], {
+    encoding: "utf8",
+    env: childEnvironment,
+  });
+}
+
+function captureLogger(events) {
+  return Object.fromEntries(
+    ["info", "warn", "error"].map((level) => [
+      level,
+      (event) => events.push({ level, ...event }),
+    ]),
+  );
+}
 
 async function startApplication(options) {
   const server = createApplication({
     config: loadConfig({ APP_ENV: "test" }),
+    logger: quietLogger,
     ...options,
   });
   servers.add(server);
@@ -38,6 +77,62 @@ test("health endpoints return deterministic status and request ID", async () => 
   assert.deepEqual(await response.json(), { status: "live" });
 });
 
+test("valid request IDs are echoed and logged with safe route templates", async () => {
+  const events = [];
+  const baseUrl = await startApplication({ logger: captureLogger(events) });
+  const suppliedId = "550E8400-E29B-41D4-A716-446655440000";
+  const response = await fetch(`${baseUrl}/health/live`, {
+    headers: { "x-request-id": suppliedId },
+  });
+  await response.text();
+
+  assert.equal(response.headers.get("x-request-id"), suppliedId.toLowerCase());
+  const completion = events.find((event) => event.event === "http.request_completed");
+  assert.deepEqual(completion, {
+    level: "info",
+    event: "http.request_completed",
+    request_id: suppliedId.toLowerCase(),
+    http_method: "GET",
+    route: "/health/live",
+    status_code: 200,
+    duration_ms: completion.duration_ms,
+  });
+  assert.equal(typeof completion.duration_ms, "number");
+
+  const invalidIdResponse = await fetch(
+    `${baseUrl}/v1/orders/private-order-id?access_token=must-not-be-logged`,
+    { headers: { "x-request-id": "not-a-uuid" } },
+  );
+  await invalidIdResponse.text();
+  const generatedId = invalidIdResponse.headers.get("x-request-id");
+  assert.match(generatedId, /^[0-9a-f-]{36}$/);
+  const safeRoute = events.find(
+    (event) =>
+      event.event === "http.request_completed" &&
+      event.request_id === generatedId,
+  );
+  assert.equal(safeRoute.level, "error");
+  assert.equal(safeRoute.route, "/v1/orders/{id}");
+  assert.equal(safeRoute.status_code, 501);
+  assert.equal(JSON.stringify(events).includes("private-order-id"), false);
+  assert.equal(JSON.stringify(events).includes("access_token"), false);
+
+  const missingResponse = await fetch(
+    `${baseUrl}/missing/private-customer-id?email=customer%40example.test`,
+  );
+  await missingResponse.text();
+  const missingId = missingResponse.headers.get("x-request-id");
+  const missingRoute = events.find(
+    (event) =>
+      event.event === "http.request_completed" && event.request_id === missingId,
+  );
+  assert.equal(missingRoute.level, "warn");
+  assert.equal(missingRoute.route, "unmatched");
+  assert.equal(missingRoute.status_code, 404);
+  assert.equal(JSON.stringify(events).includes("private-customer-id"), false);
+  assert.equal(JSON.stringify(events).includes("example.test"), false);
+});
+
 test("readiness requires a successful database connection check", async () => {
   const unavailableBaseUrl = await startApplication();
   const unavailable = await fetch(`${unavailableBaseUrl}/health/ready`);
@@ -53,18 +148,21 @@ test("readiness requires a successful database connection check", async () => {
         throw error;
       },
     },
-    logger: { error: (event) => events.push(event) },
+    logger: captureLogger(events),
   });
   const failed = await fetch(`${failedBaseUrl}/health/ready`);
   assert.equal(failed.status, 503);
   assert.deepEqual(await failed.json(), { status: "not_ready" });
-  assert.deepEqual(events, [
+  assert.deepEqual(
+    events.find((event) => event.event === "database.readiness_failed"),
     {
+      level: "error",
       event: "database.readiness_failed",
-      requestId: failed.headers.get("x-request-id"),
-      code: "ECONNREFUSED",
+      request_id: failed.headers.get("x-request-id"),
+      error_code: "ECONNREFUSED",
     },
-  ]);
+  );
+  assert.ok(events.some((event) => event.event === "http.request_completed"));
 
   const readyBaseUrl = await startApplication({
     database: { checkConnection: async () => {} },
@@ -76,6 +174,7 @@ test("readiness requires a successful database connection check", async () => {
 
 test("server startup checks database connectivity before listening", async () => {
   let checks = 0;
+  const events = [];
   const database = {
     checkConnection: async () => {
       checks += 1;
@@ -85,12 +184,37 @@ test("server startup checks database connectivity before listening", async () =>
   const server = await startServer({
     config: loadConfig({ APP_ENV: "test", PORT: "0" }),
     database,
-    logger: { info: () => {} },
+    logger: captureLogger(events),
   });
   servers.add(server);
 
   assert.equal(checks, 1);
   assert.equal(server.listening, true);
+  assert.equal(events[0].event, "http.server_started");
+  assert.equal(events[0].level, "info");
+});
+
+test("startup logs configuration and database failures as safe structured records", () => {
+  const configFailure = runStartup({ APP_ENV: "production" });
+  assert.equal(configFailure.status, 1);
+  const configRecord = JSON.parse(configFailure.stderr.trim());
+  assert.equal(configRecord.event, "config.validation_failed");
+  assert.equal(configRecord.level, "error");
+  assert.equal(configRecord.config_key, "DATABASE_URL");
+  assert.equal(configRecord.service, "neighbourhood-market-hub");
+
+  const databaseFailure = runStartup({
+    APP_ENV: "development",
+    DATABASE_URL:
+      "postgresql://sensitive-user:sensitive-password@127.0.0.1:1/nmh_dev",
+  });
+  assert.equal(databaseFailure.status, 1);
+  const databaseRecord = JSON.parse(databaseFailure.stderr.trim());
+  assert.equal(databaseRecord.event, "database.startup_failed");
+  assert.equal(databaseRecord.level, "error");
+  assert.equal(databaseRecord.error_code, "ECONNREFUSED");
+  assert.equal(databaseFailure.stderr.includes("sensitive-password"), false);
+  assert.equal(databaseFailure.stderr.includes("postgresql://"), false);
 });
 
 test("known module routes delegate to their public service boundary", async () => {
@@ -132,7 +256,7 @@ test("unexpected errors return a safe response and log only correlation data", a
   };
   const baseUrl = await startApplication({
     modules,
-    logger: { error: (event) => events.push(event) },
+    logger: captureLogger(events),
   });
   const response = await fetch(`${baseUrl}/v1/orders`, { method: "POST" });
   const body = await response.text();
@@ -142,9 +266,23 @@ test("unexpected errors return a safe response and log only correlation data", a
   assert.deepEqual(JSON.parse(body), {
     error: { code: "INTERNAL_ERROR", message: "An unexpected error occurred." },
   });
-  assert.deepEqual(events, [
-    { event: "http.unhandled_error", requestId: response.headers.get("x-request-id") },
-  ]);
+  assert.deepEqual(
+    events.find((event) => event.event === "http.unhandled_error"),
+    {
+      level: "error",
+      event: "http.unhandled_error",
+      request_id: response.headers.get("x-request-id"),
+      error_code: "UNEXPECTED",
+    },
+  );
+  assert.ok(
+    events.some(
+      (event) =>
+        event.event === "http.request_completed" &&
+        event.request_id === response.headers.get("x-request-id") &&
+        event.status_code === 500,
+    ),
+  );
 });
 
 test("request bodies over the configured limit are rejected before routing", async () => {
@@ -180,4 +318,33 @@ test("chunked request bodies over the configured limit are rejected", async () =
 
   assert.equal(response.status, 413);
   assert.equal(response.headers.get("connection"), "close");
+});
+
+test("default logger emits structured fields and filters unapproved data", () => {
+  const records = [];
+  const originalLog = console.log;
+  console.log = (line) => records.push(JSON.parse(line));
+  try {
+    createLogger("info").info({
+      event: "test.safe_fields",
+      request_id: "550e8400-e29b-41d4-a716-446655440000",
+      order_reference: "NMH-DEMO-1001",
+      authorization: "Bearer do-not-log",
+      request_body: "private details",
+    });
+  } finally {
+    console.log = originalLog;
+  }
+
+  assert.deepEqual(records, [
+    {
+      timestamp: records[0].timestamp,
+      level: "info",
+      service: "neighbourhood-market-hub",
+      event: "test.safe_fields",
+      request_id: "550e8400-e29b-41d4-a716-446655440000",
+      order_reference: "NMH-DEMO-1001",
+    },
+  ]);
+  assert.equal(Number.isNaN(Date.parse(records[0].timestamp)), false);
 });

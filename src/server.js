@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { loadConfig } from "./config.js";
 import { createPostgresDatabase, databaseErrorCode } from "./database/postgres.js";
@@ -32,20 +33,83 @@ function sendJson(response, statusCode, body, requestId) {
 }
 
 const LOG_LEVEL_PRIORITY = { debug: 10, info: 20, warn: 30, error: 40 };
+const SERVICE_NAME = "neighbourhood-market-hub";
+const SAFE_LOG_FIELDS = new Set([
+  "event",
+  "request_id",
+  "http_method",
+  "route",
+  "status_code",
+  "duration_ms",
+  "environment",
+  "host",
+  "port",
+  "config_key",
+  "reason",
+  "error_code",
+  "dependency",
+  "outcome",
+  "order_reference",
+  "stock_conflict_id",
+  "notification_work_id",
+]);
+const REQUEST_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function createLogger(level) {
+export function createLogger(level) {
   function write(severity, event) {
     if (LOG_LEVEL_PRIORITY[severity] < LOG_LEVEL_PRIORITY[level]) {
       return;
     }
     const output = severity === "error" ? console.error : console.log;
-    output(JSON.stringify({ level: severity, ...event }));
+    const record = {
+      timestamp: new Date().toISOString(),
+      level: severity,
+      service: SERVICE_NAME,
+    };
+    for (const [field, value] of Object.entries(event)) {
+      if (SAFE_LOG_FIELDS.has(field) && value !== undefined) {
+        record[field] = value;
+      }
+    }
+    output(JSON.stringify(record));
   }
 
   return {
     info: (event) => write("info", event),
+    warn: (event) => write("warn", event),
     error: (event) => write("error", event),
   };
+}
+
+function getRequestId(request) {
+  const inbound = request.headers["x-request-id"];
+  return typeof inbound === "string" && REQUEST_ID_PATTERN.test(inbound)
+    ? inbound.toLowerCase()
+    : randomUUID();
+}
+
+function logStartupFailure(error) {
+  const message = error instanceof Error ? error.message : "";
+  const configFailure = /^Invalid configuration: ([A-Z_]+) (.+)\.$/.exec(message);
+  const event = configFailure
+    ? "config.validation_failed"
+    : message.startsWith("PostgreSQL connection check failed")
+      ? "database.startup_failed"
+      : "http.startup_failed";
+  const record = {
+    timestamp: new Date().toISOString(),
+    level: "error",
+    service: SERVICE_NAME,
+    event,
+  };
+  if (configFailure) {
+    record.config_key = configFailure[1];
+    record.reason = configFailure[2];
+  } else {
+    record.error_code = databaseErrorCode(error) ?? "STARTUP_FAILED";
+  }
+  process.stderr.write(`${JSON.stringify(record)}\n`);
 }
 
 async function isWithinBodyLimit(request, maximumBytes) {
@@ -92,9 +156,36 @@ export function createApplication({
   const routes = registerRoutes(modules);
 
   return createServer(async (request, response) => {
-    const requestId = randomUUID();
+    const requestId = getRequestId(request);
+    const startedAt = performance.now();
+    response.setHeader("x-request-id", requestId);
+    let routeTemplate = "unmatched";
+    response.once("finish", () => {
+      const statusCode = response.statusCode;
+      const severity =
+        statusCode >= 500 ? "error" : statusCode >= 400 ? "warn" : "info";
+      logger[severity]?.({
+        event: "http.request_completed",
+        request_id: requestId,
+        http_method: request.method,
+        route: routeTemplate,
+        status_code: statusCode,
+        duration_ms: Math.round(performance.now() - startedAt),
+      });
+    });
 
     try {
+      const url = new URL(request.url, "http://localhost");
+      const matchedRoute = routes.find(
+        (candidate) =>
+          candidate.method === request.method && candidate.pattern.test(url.pathname),
+      );
+      if (url.pathname === "/health/live" || url.pathname === "/health/ready") {
+        routeTemplate = url.pathname;
+      } else if (matchedRoute) {
+        routeTemplate = matchedRoute.template;
+      }
+
       if (!(await isWithinBodyLimit(request, config.maxRequestBodyBytes))) {
         response.setHeader("Connection", "close");
         response.once("finish", () => request.destroy());
@@ -111,8 +202,6 @@ export function createApplication({
         );
       }
 
-      const url = new URL(request.url, "http://localhost");
-
       if (request.method === "GET" && url.pathname === "/health/live") {
         return sendJson(response, 200, { status: "live" }, requestId);
       }
@@ -127,17 +216,12 @@ export function createApplication({
         } catch (error) {
           logger.error?.({
             event: "database.readiness_failed",
-            requestId,
-            code: databaseErrorCode(error),
+            request_id: requestId,
+            error_code: databaseErrorCode(error) ?? "DATABASE_UNAVAILABLE",
           });
           return sendJson(response, 503, { status: "not_ready" }, requestId);
         }
       }
-
-      const matchedRoute = routes.find(
-        (candidate) =>
-          candidate.method === request.method && candidate.pattern.test(url.pathname),
-      );
 
       if (!matchedRoute) {
         return sendJson(
@@ -169,7 +253,11 @@ export function createApplication({
       if (response.destroyed || response.headersSent) {
         return;
       }
-      logger.error?.({ event: "http.unhandled_error", requestId });
+      logger.error?.({
+        event: "http.unhandled_error",
+        request_id: requestId,
+        error_code: "UNEXPECTED",
+      });
       return sendJson(
         response,
         500,
@@ -196,7 +284,7 @@ export async function startServer({
     database.close().catch((error) => {
       logger.error?.({
         event: "database.pool_close_failed",
-        code: databaseErrorCode(error),
+        error_code: databaseErrorCode(error),
       });
     });
   });
@@ -225,11 +313,11 @@ export async function startServer({
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     startServer().catch((error) => {
-      console.error(error.message);
+      logStartupFailure(error);
       process.exitCode = 1;
     });
   } catch (error) {
-    console.error(error.message);
+    logStartupFailure(error);
     process.exitCode = 1;
   }
 }

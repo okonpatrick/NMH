@@ -1,10 +1,27 @@
 import pg from "pg";
 
 const { Pool } = pg;
+const SAFE_SYSTEM_ERROR_CODES = new Set([
+  "ECONNABORTED",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTDOWN",
+  "EHOSTUNREACH",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "ETIMEDOUT",
+]);
 
 export function databaseErrorCode(error) {
   const code = error?.code;
-  return typeof code === "string" && /^[A-Za-z0-9_]+$/.test(code) ? code : undefined;
+  if (typeof code !== "string") {
+    return undefined;
+  }
+  const normalized = code.toUpperCase();
+  return /^[0-9A-Z]{5}$/.test(normalized) || SAFE_SYSTEM_ERROR_CODES.has(normalized)
+    ? normalized
+    : undefined;
 }
 
 function connectionFailure(error) {
@@ -32,7 +49,7 @@ export function createPostgresDatabase(databaseUrl, { logger = console } = {}) {
   pool.on("error", (error) => {
     logger.error?.({
       event: "database.idle_client_error",
-      code: databaseErrorCode(error),
+      error_code: databaseErrorCode(error),
     });
   });
 

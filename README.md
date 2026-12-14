@@ -58,7 +58,7 @@ Services currently expose intentional operation names and return a typed-by-conv
 
 Routes may call a module's public application-service interface only. Modules must not import another module's internal implementation or read/write its persistence. Cross-module calls follow `MARKETPLACE-DOMAIN.md` and use the owning module's service contract; order lifecycle notifications are events. Shared HTTP/runtime code stays in `src/http` and the composition root; it does not become an owner of business rules.
 
-Unknown method/path combinations return a stable JSON `404 NOT_FOUND`. Unexpected handler errors return a generic `500 INTERNAL_ERROR`; internal exception messages are not returned to clients. Errors are logged with a generated request ID only, never raw request bodies or exception details.
+Unknown method/path combinations return a stable JSON `404 NOT_FOUND`. Unexpected handler errors return a generic `500 INTERNAL_ERROR`; internal exception messages are not returned to clients. HTTP requests accept a valid UUID in `X-Request-ID` or generate one, then return it in that header. Structured lifecycle events use route templates and omit raw URLs, bodies, and exception details; see the [logging policy](docs/observability/logging.md).
 
 ## Verification
 
