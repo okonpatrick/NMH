@@ -43,7 +43,13 @@ function sendProblem(response, statusCode, body, requestId) {
 }
 
 const LOG_LEVEL_PRIORITY = { debug: 10, info: 20, warn: 30, error: 40 };
-const REQUIRED_LOG_EVENTS = new Set(["http.server_started", "http.request_completed"]);
+const REQUIRED_LOG_EVENTS = new Set([
+  "http.server_started",
+  "http.request_completed",
+  "identity.registration_failed",
+  "identity.sign_in_failed",
+  "identity.request_failed",
+]);
 const SERVICE_NAME = "neighbourhood-market-hub";
 const READINESS_TIMEOUT_MS = 1000;
 const SAFE_LOG_FIELDS = new Set([

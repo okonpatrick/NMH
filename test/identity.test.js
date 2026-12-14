@@ -80,17 +80,25 @@ function createIdentityDatabase() {
   return { database, users, credentials };
 }
 
-async function startIdentityApplication(database, events) {
-  const config = loadConfig({ APP_ENV: "test", AUTH_TOKEN_SECRET: TOKEN_SECRET });
+async function startIdentityApplication(database, events, logLevel = "info") {
+  const config = loadConfig({
+    APP_ENV: "test",
+    AUTH_TOKEN_SECRET: TOKEN_SECRET,
+    LOG_LEVEL: logLevel,
+  });
   const server = createApplication({
     config,
     database,
     modules: createModuleServices({ database, authTokenSecret: config.authTokenSecret }),
-    logger: {
-      info: (event) => events.push({ level: "info", ...event }),
-      warn: (event) => events.push({ level: "warn", ...event }),
-      error: (event) => events.push({ level: "error", ...event }),
-    },
+    ...(events
+      ? {
+          logger: {
+            info: (event) => events.push({ level: "info", ...event }),
+            warn: (event) => events.push({ level: "warn", ...event }),
+            error: (event) => events.push({ level: "error", ...event }),
+          },
+        }
+      : {}),
   });
   servers.add(server);
   server.listen(0, "127.0.0.1");
@@ -372,4 +380,65 @@ test("identity dependency failures return a safe response and sanitized event", 
     ),
   );
   assert.equal(JSON.stringify(events).includes("database URL"), false);
+});
+
+test("default logger preserves registration and sign-in failures at every log level", async () => {
+  const originalLog = console.log;
+  const originalError = console.error;
+  const password = "registration password must not appear";
+  try {
+    for (const logLevel of ["debug", "info", "warn", "error"]) {
+      const records = [];
+      console.log = (line) => records.push(JSON.parse(line));
+      console.error = (line) => records.push(JSON.parse(line));
+      const database = {
+        async query() {
+          return { rows: [] };
+        },
+      };
+      const baseUrl = await startIdentityApplication(database, null, logLevel);
+      const registration = await fetch(`${baseUrl}/v1/identity/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          displayName: "Customer",
+          email: "customer@example.test",
+          password,
+          role: "seller",
+        }),
+      });
+      assert.equal(registration.status, 422);
+      await registration.arrayBuffer();
+      const signIn = await fetch(`${baseUrl}/v1/identity/sign-in`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "customer@example.test", password }),
+      });
+      assert.equal(signIn.status, 401);
+      await signIn.arrayBuffer();
+
+      for (const [event, response, category] of [
+        ["identity.registration_failed", registration, "validation"],
+        ["identity.sign_in_failed", signIn, "invalid_credentials"],
+      ]) {
+        assert.ok(
+          records.some(
+            (record) =>
+              record.event === event &&
+              record.request_id === response.headers.get("x-request-id") &&
+              record.outcome === "rejected" &&
+              record.failure_category === category,
+          ),
+          `${event} missing at LOG_LEVEL=${logLevel}`,
+        );
+      }
+      const serializedRecords = JSON.stringify(records);
+      assert.equal(serializedRecords.includes(password), false);
+      assert.equal(serializedRecords.includes("scrypt$"), false);
+      assert.equal(serializedRecords.includes("accessToken"), false);
+    }
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+  }
 });
