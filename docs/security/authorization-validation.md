@@ -1,5 +1,7 @@
 # Authorization and validation matrix
 
+The identity, authentication, and authorization decisions are recorded in [ADR 0005](../adr/0005-authentication-and-identity.md) and [ADR 0006](../adr/0006-authorization-and-ownership.md). This document expands those decisions into the proposed `/v1` request and validation policy; protected routes must not be enabled until the authentication and ownership checks are implemented.
+
 This is the implementation policy for the `/v1` contract in [the API specification](../api/openapi.yaml), consistent with the [modular domain boundaries](../../MARKETPLACE-DOMAIN.md) and [relational model](../data-model.md). Apply the rules on every request, not just when rendering the client UI. A valid login proves actor identity; it does not prove access to a particular shop, listing, inventory record, order, or notification.
 
 ## Authorization decision sequence
