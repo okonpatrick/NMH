@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { loadConfig } from "./config.js";
+import { createPostgresDatabase, databaseErrorCode } from "./database/postgres.js";
 import { registerRoutes } from "./http/routes.js";
 import { createCatalogueService } from "./modules/catalogue/index.js";
 import { createIdentityService } from "./modules/identity/index.js";
@@ -86,6 +87,7 @@ export function createApplication({
   config = loadConfig(),
   modules = createModuleServices(),
   logger = createLogger(config.logLevel),
+  database = null,
 } = {}) {
   const routes = registerRoutes(modules);
 
@@ -116,7 +118,20 @@ export function createApplication({
       }
 
       if (request.method === "GET" && url.pathname === "/health/ready") {
-        return sendJson(response, 200, { status: "ready" }, requestId);
+        if (!database) {
+          return sendJson(response, 503, { status: "not_ready" }, requestId);
+        }
+        try {
+          await database.checkConnection();
+          return sendJson(response, 200, { status: "ready" }, requestId);
+        } catch (error) {
+          logger.error?.({
+            event: "database.readiness_failed",
+            requestId,
+            code: databaseErrorCode(error),
+          });
+          return sendJson(response, 503, { status: "not_ready" }, requestId);
+        }
       }
 
       const matchedRoute = routes.find(
@@ -165,26 +180,54 @@ export function createApplication({
   });
 }
 
-export function startServer({
+export async function startServer({
   config = loadConfig(),
   logger = createLogger(config.logLevel),
+  database = createPostgresDatabase(config.databaseUrl, { logger }),
 } = {}) {
-  const server = createApplication({ config, logger });
-  server.listen(config.port, config.host, () => {
-    const address = server.address();
-    logger.info({
-      event: "http.server_started",
-      environment: config.appEnvironment,
-      host: config.host,
-      port: address.port,
+  try {
+    await database.checkConnection();
+  } catch (error) {
+    await database.close();
+    throw error;
+  }
+  const server = createApplication({ config, logger, database });
+  server.once("close", () => {
+    database.close().catch((error) => {
+      logger.error?.({
+        event: "database.pool_close_failed",
+        code: databaseErrorCode(error),
+      });
     });
+  });
+  await new Promise((resolve, reject) => {
+    const onError = (error) => reject(error);
+    server.once("error", onError);
+    server.once("listening", () => {
+      server.off("error", onError);
+      const address = server.address();
+      logger.info({
+        event: "http.server_started",
+        environment: config.appEnvironment,
+        host: config.host,
+        port: address.port,
+      });
+      resolve();
+    });
+    server.listen(config.port, config.host);
+  }).catch(async (error) => {
+    await database.close();
+    throw error;
   });
   return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    startServer();
+    startServer().catch((error) => {
+      console.error(error.message);
+      process.exitCode = 1;
+    });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

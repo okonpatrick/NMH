@@ -2,15 +2,19 @@
 
 ## Run locally
 
-Requires Node.js 22.9 or newer. No runtime or development dependencies are required.
+Requires Node.js 22.9 or newer and PostgreSQL for application startup.
 
 ```powershell
 Copy-Item .env.example .env
+# Edit .env and set DATABASE_URL to the local nmh_dev database.
+createdb nmh_dev
+npm run db:migrate
+npm run db:status
 npm start
 npm test
 ```
 
-`npm start` loads the ignored local `.env` using Node's built-in environment-file support; actual process environment variables override file values. Do not put real credentials in `.env.example`. The checked-in database URL is only a placeholder; persistence is not connected by this skeleton. For local startup, `DATABASE_URL` can be removed or replaced with a local-only PostgreSQL URL.
+`npm start` loads the ignored local `.env` using Node's built-in environment-file support; actual process environment variables override file values. The `createdb` command is provided by PostgreSQL's command-line tools. Do not put real credentials in `.env.example`.
 
 ## Runtime configuration
 
@@ -19,7 +23,7 @@ npm test
 | Environment variable | Classification | Default / validation |
 | --- | --- | --- |
 | `APP_ENV` | Optional | `development`; allowed: `development`, `test`, `staging`, `production`. |
-| `DATABASE_URL` | Required in staging/production; optional in development/test | No default. When set, must be a PostgreSQL URL. The current skeleton does not connect to it yet. |
+| `DATABASE_URL` | Required in development/staging/production; optional in test | No default. Must be a PostgreSQL URL. Startup verifies connectivity before listening. |
 | `HOST` | Optional | `127.0.0.1`; valid IP address or hostname. Set an appropriate interface explicitly in deployment. |
 | `PORT` | Optional | `3000`; base-10 integer from `0` to `65535` (`0` requests an ephemeral port). |
 | `LOG_LEVEL` | Optional | `info`; one of `debug`, `info`, `warn`, `error`. |
@@ -30,7 +34,9 @@ Use `.env` only for local development. Staging and production inject environment
 
 The HTTP body-size cap is supported and enforced by the Node server. Rate limiting is not implemented in this skeleton; configure it at the shared ingress/API gateway when deployed rather than relying on a per-process memory counter.
 
-The HTTP server listens on the validated `HOST` and `PORT`. `GET /health/live` and `GET /health/ready` return minimal `200` responses. Marketplace routes are registered but intentionally return `501 FEATURE_NOT_IMPLEMENTED` until their feature work and authentication are implemented. They do not read or change marketplace data; do not expose them as production business APIs yet.
+The HTTP server listens on the validated `HOST` and `PORT`. `GET /health/live` checks only process liveness; `GET /health/ready` verifies PostgreSQL connectivity and returns `503` while unavailable. Marketplace routes are registered but intentionally return `501 FEATURE_NOT_IMPLEMENTED` until their feature work and authentication are implemented. They do not yet read or change marketplace data; do not expose them as production business APIs yet.
+
+See [database setup and migrations](docs/database/migrations.md) for migration commands, reset safeguards, schema guarantees, and index access patterns.
 
 ## Application and module layout
 
@@ -55,4 +61,4 @@ Unknown method/path combinations return a stable JSON `404 NOT_FOUND`. Unexpecte
 
 ## Verification
 
-`npm test` exercises configuration defaults and validation, secret-safe diagnostics, request-size enforcement, the HTTP entry, health routes, module delegation, unknown routes, and safe error handling using Node's built-in test runner.
+`npm test` exercises configuration validation, secret-safe diagnostics, request-size enforcement, readiness behavior, and HTTP behavior using Node's built-in test runner. Real PostgreSQL migration and constraint checks run when `TEST_DATABASE_URL` points to a dedicated test database.

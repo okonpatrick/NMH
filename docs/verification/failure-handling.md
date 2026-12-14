@@ -70,4 +70,4 @@ Start with these bounded-cardinality metrics: `orders_submitted_total{outcome}`,
 
 ## Local verification
 
-This repository is currently design-only and has no application test runner or migrations. Review this plan against `docs/adr/0003-order-inventory-transaction.md`, `docs/data-model.md`, `docs/api/openapi.yaml`, and `docs/security/authorization-validation.md`. Once implementation exists, CI should run unit tests, PostgreSQL integration tests, API contract tests, and OpenAPI validation as separate jobs so failures identify the layer that regressed.
+The repository now has a Node test runner and a PostgreSQL migration baseline. `npm test` runs unit and HTTP tests; setting `TEST_DATABASE_URL` to an isolated database enables real PostgreSQL migration and constraint checks. As business modules are implemented, CI should keep unit, database integration, API contract, and OpenAPI validation checks separate so failures identify the layer that regressed.

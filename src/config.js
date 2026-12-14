@@ -43,7 +43,7 @@ function readHost(env) {
 
 function readDatabaseUrl(env, appEnvironment) {
   const value = env.DATABASE_URL;
-  const required = appEnvironment === "staging" || appEnvironment === "production";
+  const required = appEnvironment !== "test";
 
   if (value === undefined && !required) {
     return null;

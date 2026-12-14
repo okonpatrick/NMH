@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { afterEach, test } from "node:test";
 import { loadConfig } from "../src/config.js";
-import { createApplication, createModuleServices } from "../src/server.js";
+import { createApplication, createModuleServices, startServer } from "../src/server.js";
 
 const servers = new Set();
 
@@ -36,6 +36,61 @@ test("health endpoints return deterministic status and request ID", async () => 
   assert.equal(response.status, 200);
   assert.match(response.headers.get("x-request-id"), /^[0-9a-f-]{36}$/);
   assert.deepEqual(await response.json(), { status: "live" });
+});
+
+test("readiness requires a successful database connection check", async () => {
+  const unavailableBaseUrl = await startApplication();
+  const unavailable = await fetch(`${unavailableBaseUrl}/health/ready`);
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await unavailable.json(), { status: "not_ready" });
+
+  const events = [];
+  const failedBaseUrl = await startApplication({
+    database: {
+      checkConnection: async () => {
+        const error = new Error("database credentials must not escape");
+        error.code = "ECONNREFUSED";
+        throw error;
+      },
+    },
+    logger: { error: (event) => events.push(event) },
+  });
+  const failed = await fetch(`${failedBaseUrl}/health/ready`);
+  assert.equal(failed.status, 503);
+  assert.deepEqual(await failed.json(), { status: "not_ready" });
+  assert.deepEqual(events, [
+    {
+      event: "database.readiness_failed",
+      requestId: failed.headers.get("x-request-id"),
+      code: "ECONNREFUSED",
+    },
+  ]);
+
+  const readyBaseUrl = await startApplication({
+    database: { checkConnection: async () => {} },
+  });
+  const ready = await fetch(`${readyBaseUrl}/health/ready`);
+  assert.equal(ready.status, 200);
+  assert.deepEqual(await ready.json(), { status: "ready" });
+});
+
+test("server startup checks database connectivity before listening", async () => {
+  let checks = 0;
+  const database = {
+    checkConnection: async () => {
+      checks += 1;
+    },
+    close: async () => {},
+  };
+  const server = await startServer({
+    config: loadConfig({ APP_ENV: "test", PORT: "0" }),
+    database,
+    logger: { info: () => {} },
+  });
+  servers.add(server);
+
+  assert.equal(checks, 1);
+  assert.equal(server.listening, true);
 });
 
 test("known module routes delegate to their public service boundary", async () => {

@@ -8,6 +8,12 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "db:migrate": "node --env-file-if-exists=.env scripts/database.js migrate",
+    "db:status": "node --env-file-if-exists=.env scripts/database.js status",
+    "db:reset": "node --env-file-if-exists=.env scripts/database.js reset"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }
