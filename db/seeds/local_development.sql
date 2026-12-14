@@ -29,17 +29,23 @@ ON CONFLICT (id) DO UPDATE SET
     status = EXCLUDED.status,
     created_at = EXCLUDED.created_at;
 
+INSERT INTO shop_memberships (shop_id, user_id, membership_type, created_at) VALUES
+    ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002', 'owner', '2026-12-10 09:00:00+00'),
+    ('20000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000003', 'owner', '2026-12-10 09:00:00+00')
+ON CONFLICT (shop_id, user_id) DO UPDATE SET
+    membership_type = EXCLUDED.membership_type,
+    created_at = EXCLUDED.created_at;
+
 INSERT INTO listings
-    (id, shop_id, seller_user_id, slug, title, description, unit_price, currency, status, created_at, updated_at)
+    (id, shop_id, slug, title, description, unit_price, currency, status, created_at, updated_at)
 VALUES
-    ('30000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002', 'orchard-apples', 'Orchard apples', 'A small basket of crisp local apples.', 3.50, 'USD', 'published', '2026-12-10 09:00:00+00', '2026-12-10 09:00:00+00'),
-    ('30000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002', 'wildflower-honey', 'Wildflower honey', 'Small-batch honey; currently out of stock.', 8.00, 'USD', 'published', '2026-12-10 09:00:00+00', '2026-12-10 09:00:00+00'),
-    ('30000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002', 'country-loaf', 'Country loaf', 'A seeded loaf with limited stock.', 4.25, 'USD', 'published', '2026-12-10 09:00:00+00', '2026-12-10 09:00:00+00'),
-    ('30000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000003', 'stoneware-mug', 'Stoneware mug', 'Hand-thrown blue stoneware mug.', 18.00, 'USD', 'published', '2026-12-10 09:00:00+00', '2026-12-10 09:00:00+00'),
-    ('30000000-0000-4000-8000-000000000005', '20000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000003', 'woven-market-bag', 'Woven market bag', 'Reusable hand-woven market bag.', 22.00, 'USD', 'published', '2026-12-10 09:00:00+00', '2026-12-10 09:00:00+00')
+    ('30000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 'orchard-apples', 'Orchard apples', 'A small basket of crisp local apples.', 3.50, 'USD', 'published', '2026-12-10 09:00:00+00', '2026-12-10 09:00:00+00'),
+    ('30000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', 'wildflower-honey', 'Wildflower honey', 'Small-batch honey; currently out of stock.', 8.00, 'USD', 'published', '2026-12-10 09:00:00+00', '2026-12-10 09:00:00+00'),
+    ('30000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', 'country-loaf', 'Country loaf', 'A seeded loaf with limited stock.', 4.25, 'USD', 'published', '2026-12-10 09:00:00+00', '2026-12-10 09:00:00+00'),
+    ('30000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000002', 'stoneware-mug', 'Stoneware mug', 'Hand-thrown blue stoneware mug.', 18.00, 'USD', 'published', '2026-12-10 09:00:00+00', '2026-12-10 09:00:00+00'),
+    ('30000000-0000-4000-8000-000000000005', '20000000-0000-4000-8000-000000000002', 'woven-market-bag', 'Woven market bag', 'Reusable hand-woven market bag.', 22.00, 'USD', 'published', '2026-12-10 09:00:00+00', '2026-12-10 09:00:00+00')
 ON CONFLICT (id) DO UPDATE SET
     shop_id = EXCLUDED.shop_id,
-    seller_user_id = EXCLUDED.seller_user_id,
     slug = EXCLUDED.slug,
     title = EXCLUDED.title,
     description = EXCLUDED.description,

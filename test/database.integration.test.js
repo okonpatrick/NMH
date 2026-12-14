@@ -43,7 +43,7 @@ test(
       await applyMigrations(client);
       assert.deepEqual(
         (await getMigrationStatus(client)).map(({ version, status }) => [version, status]),
-        [["001", "applied"]],
+        [["001", "applied"], ["002", "applied"]],
       );
 
       await client.query("BEGIN");
@@ -53,6 +53,7 @@ test(
         users: 4,
         userRoles: 4,
         shops: 2,
+        shopMemberships: 2,
         listings: 5,
         inventory: 5,
         orders: 2,
@@ -66,6 +67,7 @@ test(
           (SELECT count(*)::int FROM users) AS users,
           (SELECT count(*)::int FROM user_roles) AS "userRoles",
           (SELECT count(*)::int FROM shops) AS shops,
+          (SELECT count(*)::int FROM shop_memberships) AS "shopMemberships",
           (SELECT count(*)::int FROM listings) AS listings,
           (SELECT count(*)::int FROM inventory) AS inventory,
           (SELECT count(*)::int FROM orders) AS orders,
@@ -76,6 +78,15 @@ test(
       `;
       const firstSeedCounts = (await client.query(countQuery)).rows[0];
       assert.deepEqual(firstSeedCounts, expectedSeedCounts);
+      const ownerMemberships = await client.query(`
+        SELECT count(*)::int AS count
+        FROM shops
+        JOIN shop_memberships
+          ON shop_memberships.shop_id = shops.id
+         AND shop_memberships.user_id = shops.owner_user_id
+         AND shop_memberships.membership_type = 'owner'
+      `);
+      assert.equal(ownerMemberships.rows[0].count, 2);
       const emptyAvailability = await client.query(`
         SELECT listings.title
         FROM listings JOIN inventory ON inventory.listing_id = listings.id
@@ -83,7 +94,10 @@ test(
       `);
       assert.deepEqual(emptyAvailability.rows, [{ title: "Wildflower honey" }]);
       const sellerCount = await client.query(
-        "SELECT count(DISTINCT seller_user_id)::int AS count FROM listings",
+        `SELECT count(DISTINCT membership.user_id)::int AS count
+         FROM shop_memberships AS membership
+         JOIN listings ON listings.shop_id = membership.shop_id
+         WHERE membership.membership_type = 'owner'`,
       );
       assert.equal(sellerCount.rows[0].count, 2);
       const sampleStatuses = await client.query(`
@@ -125,25 +139,93 @@ test(
         [userA, userB],
       );
       await client.query(
+        `INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'seller'), ($2, 'seller')`,
+        [userA, userB],
+      );
+      await assertConstraintViolation(client, "roles_code_valid", () =>
+        client.query("INSERT INTO roles (code) VALUES ('superuser')"),
+      );
+      await assertConstraintViolation(client, "users_email_lower_uq", () =>
+        client.query(
+          "INSERT INTO users (id, email, display_name) VALUES ($1, 'SELLER-A@example.test', 'Duplicate')",
+          [randomUUID()],
+        ),
+      );
+      await client.query(
         `INSERT INTO shops (id, owner_user_id, slug, name, status) VALUES
          ($1, $2, 'seller-a', 'Seller A Shop', 'active'),
          ($3, $4, 'seller-b', 'Seller B Shop', 'active')`,
         [shopA, userA, shopB, userB],
       );
       await client.query(
+        `INSERT INTO shop_memberships (shop_id, user_id, membership_type) VALUES
+         ($1, $2, 'owner'), ($3, $4, 'owner'), ($1, $4, 'manager')`,
+        [shopA, userA, shopB, userB],
+      );
+      await assertConstraintViolation(client, "shop_memberships_pk", () =>
+        client.query(
+          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+           VALUES ($1, $2, 'manager')`,
+          [shopA, userA],
+        ),
+      );
+      await assertConstraintViolation(client, "shop_memberships_type_valid", () =>
+        client.query(
+          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+           VALUES ($1, $2, 'viewer')`,
+          [shopA, userB],
+        ),
+      );
+      await assertConstraintViolation(client, "shop_memberships_seller_role_fk", () =>
+        client.query(
+          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+           VALUES ($1, '10000000-0000-4000-8000-000000000001', 'manager')`,
+          [shopA],
+        ),
+      );
+      await assertConstraintViolation(client, "shop_memberships_one_owner_uq", () =>
+        client.query(
+          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+           VALUES ($1, $2, 'owner')`,
+          [shopA, userB],
+        ),
+      );
+      await assertConstraintViolation(client, "shops_owner_membership_required", async () => {
+        await client.query("SET CONSTRAINTS shops_owner_membership_required IMMEDIATE");
+        await client.query(
+          `INSERT INTO shops (id, owner_user_id, slug, name)
+           VALUES ($1, $2, 'ownerless-shop', 'Ownerless Shop')`,
+          [randomUUID(), userA],
+        );
+      });
+      await assertConstraintViolation(client, "shops_owner_membership_required", async () => {
+        const mismatchedShop = randomUUID();
+        await client.query(
+          `INSERT INTO shops (id, owner_user_id, slug, name)
+           VALUES ($1, $2, 'mismatched-owner-shop', 'Mismatched Owner Shop')`,
+          [mismatchedShop, userA],
+        );
+        await client.query(
+          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+           VALUES ($1, $2, 'owner')`,
+          [mismatchedShop, userB],
+        );
+        await client.query("SET CONSTRAINTS shops_owner_membership_required IMMEDIATE");
+      });
+      await client.query(
         `INSERT INTO listings
-         (id, shop_id, seller_user_id, slug, title, unit_price, currency, status)
-         VALUES ($1, $2, $3, 'item-a', 'Item A', 1.00, 'USD', 'published'),
-                ($4, $5, $6, 'item-b', 'Item B', 2.00, 'USD', 'published')`,
-        [listingA, shopA, userA, listingB, shopB, userB],
+         (id, shop_id, slug, title, unit_price, currency, status)
+         VALUES ($1, $2, 'item-a', 'Item A', 1.00, 'USD', 'published'),
+                ($3, $4, 'item-b', 'Item B', 2.00, 'USD', 'published')`,
+        [listingA, shopA, listingB, shopB],
       );
 
-      await assertConstraintViolation(client, "listings_shop_owner_fk", () =>
+      await assertConstraintViolation(client, "listings_shop_id_fkey", () =>
         client.query(
           `INSERT INTO listings
-           (id, shop_id, seller_user_id, slug, title, unit_price, currency)
-           VALUES ($1, $2, $3, 'mismatch', 'Mismatch', 1.00, 'USD')`,
-          [randomUUID(), shopA, userB],
+           (id, shop_id, slug, title, unit_price, currency)
+           VALUES ($1, $2, 'missing-shop', 'Missing Shop', 1.00, 'USD')`,
+          [randomUUID(), randomUUID()],
         ),
       );
       await assertConstraintViolation(client, "inventory_on_hand_nonnegative", () =>

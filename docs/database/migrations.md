@@ -30,7 +30,7 @@ Use the two seller identities and their separate shops/listings to verify that s
 
 ## Baseline and constraints
 
-[`001_initial_schema.sql`](../../db/migrations/001_initial_schema.sql) creates users, role assignments, shops, listings, inventory, orders and item snapshots, order state history, idempotency results, outbox events, and notification delivery records. It adds foreign keys for shop/listing ownership and order/listing/shop consistency; checks for valid states, positive order quantities, non-negative stock, and reserved stock not exceeding on-hand stock; unique public order references; and customer/operation/idempotency-key uniqueness.
+[`001_initial_schema.sql`](../../db/migrations/001_initial_schema.sql) creates users, role assignments, shops, listings, inventory, orders and item snapshots, order state history, idempotency results, outbox events, and notification delivery records. [`002_shop_memberships.sql`](../../db/migrations/002_shop_memberships.sql) restricts role codes to the supported set, creates unique seller/shop membership records, enforces a matching owner membership for each shop, and removes the duplicated seller ID from listings so ownership is resolved through Shops. The migrations enforce foreign-key relationships, valid states, positive order quantities, non-negative stock, reserved stock not exceeding on-hand stock, unique order references, and scoped idempotency.
 
 The constraints are a second line of defence, not a replacement for authorization or domain validation. In particular, foreign keys cannot establish that the current request is authorized to act as a seller or customer.
 
@@ -41,8 +41,10 @@ The constraints are a second line of defence, not a replacement for authorizatio
 | `users_email_lower_uq` | Case-insensitive identity lookup and duplicate-email prevention. |
 | `user_roles_by_role_idx` | Role-to-user administration; the primary key covers roles for one user. |
 | `shops_slug_uq` | Public shop lookup; `shops_owner_status_idx` supports the seller dashboard. |
+| `shop_memberships_one_owner_uq` | Enforce at most one owner membership per shop. |
+| `shop_memberships_user_lookup_idx` | List shops a seller owns or manages; the `(shop_id, user_id)` primary key supports shop-scoped membership lookup. |
 | `listings_shop_slug_uq` and `listings_id_shop_uq` | Shop-local listing URLs and the composite order-item foreign key. |
-| `listings_seller_management_idx` | Seller-scoped listing management by shop, status, and recency. |
+| `listings_shop_management_idx` | Seller-scoped listing management by shop, status, and recency after Shops authorizes the membership. |
 | `listings_catalogue_recent_idx` | Recent published listings for catalogue browsing. |
 | `orders_customer_history_idx` | Customer order history; `orders_shop_fulfilment_idx` supports the seller fulfilment queue. |
 | `orders_public_reference_uq` | Exact public order reference lookup and uniqueness. |
@@ -66,4 +68,4 @@ npm test
 Remove-Item Env:TEST_DATABASE_URL
 ```
 
-The test applies the migration and verifies that PostgreSQL rejects mismatched seller ownership, negative and over-reserved inventory, duplicate order references, cross-shop order items, and duplicate scoped idempotency keys. Without `TEST_DATABASE_URL`, these real-database checks are reported as skipped; other tests still run.
+The test applies both migrations and verifies supported roles, case-insensitive email uniqueness, seller-role membership, duplicate seller/shop associations, the required matching shop-owner membership, shop-to-listing relationships, negative and over-reserved inventory, duplicate order references, cross-shop order items, and duplicate scoped idempotency keys. Without `TEST_DATABASE_URL`, these real-database checks are reported as skipped; other tests still run.
