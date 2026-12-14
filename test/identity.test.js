@@ -217,6 +217,40 @@ test("registration validation and duplicates use safe stable problem responses",
   assert.equal(JSON.stringify(events).includes(password), false);
 });
 
+test("registration counts display-name Unicode code points through the 80-character limit", async () => {
+  const state = createIdentityDatabase();
+  const events = [];
+  const baseUrl = await startIdentityApplication(state.database, events);
+  const headers = { "content-type": "application/json" };
+  const register = (displayName, email) =>
+    fetch(`${baseUrl}/v1/identity/register`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        displayName,
+        email,
+        password: "a sufficiently long password",
+      }),
+    });
+
+  const fortyOneEmoji = "😀".repeat(41);
+  const acceptedEmoji = await register(fortyOneEmoji, "forty-one@example.test");
+  assert.equal(acceptedEmoji.status, 201);
+  assert.equal((await acceptedEmoji.json()).user.displayName, fortyOneEmoji);
+
+  const eightyEmoji = "😀".repeat(80);
+  const acceptedLimit = await register(eightyEmoji, "eighty@example.test");
+  assert.equal(acceptedLimit.status, 201);
+  assert.equal((await acceptedLimit.json()).user.displayName, eightyEmoji);
+
+  const eightyOneEmoji = "😀".repeat(81);
+  const rejectedOverLimit = await register(eightyOneEmoji, "eighty-one@example.test");
+  assert.equal(rejectedOverLimit.status, 422);
+  const problem = await rejectedOverLimit.json();
+  assert.equal(problem.code, "VALIDATION_FAILED");
+  assert.ok(problem.errors.some((error) => error.code === "INVALID_DISPLAY_NAME"));
+});
+
 test("sign-in returns a short-lived signed token and hides account lookup failures", async () => {
   const state = createIdentityDatabase();
   const events = [];

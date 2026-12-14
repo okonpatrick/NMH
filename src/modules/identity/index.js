@@ -73,9 +73,10 @@ function validateRegistration(body) {
   const email = validateEmail(body?.email, errors);
   const displayName =
     typeof body?.displayName === "string" ? body.displayName.trim() : "";
+  const displayNameLength = [...displayName].length;
   if (
-    displayName.length < 1 ||
-    displayName.length > 80 ||
+    displayNameLength < 1 ||
+    displayNameLength > 80 ||
     /[\u0000-\u001f\u007f]/.test(displayName)
   ) {
     errors.push({
