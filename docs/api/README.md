@@ -1,6 +1,6 @@
 # HTTP API contract
 
-The initial client contract is [OpenAPI 3.1](openapi.yaml), rooted at `/v1`. It covers seller shop applications and access, listings and inventory, public catalogue browsing, customer orders, seller fulfilment, and customer-facing notification delivery status.
+The initial client contract is [OpenAPI 3.1](openapi.yaml), rooted at `/v1`. It covers seller shop applications and access, listings and inventory, public catalogue browsing, collection and local-delivery orders, seller fulfilment, and customer-facing notification delivery status.
 
 ## Identity and authorization
 
@@ -21,6 +21,14 @@ All JSON requests use `application/json`; all errors use the same `application/p
 
 An accepted order begins `confirmed`, then may transition to `fulfilling` and `fulfilled`; `confirmed` or `fulfilling` may instead transition to `cancelled`. `fulfilled` and `cancelled` are terminal. Sellers may perform only transitions the current state permits. Send the desired next state to the transition resource; clients cannot directly patch an order's status.
 
+## Collection and local delivery
+
+Every order request includes `fulfilment`. Use `{ "type": "collection" }` to collect; the order response returns the shop's public `collectionPoint` (address, opening hours, and instructions). `GET /v1/shops/{shopId}` lets a client see a shop's supported options and collection point before checkout.
+
+For local delivery, set `type` to `local_delivery` and provide `recipientName`, an E.164 `contactPhone`, and `deliveryAddress` (`addressLine1`, optional `addressLine2`/`region`, `locality`, `postalCode`, and ISO 3166-1 alpha-2 `countryCode`). `deliveryInstructions` is optional and limited to 300 characters. The server accepts delivery only when the shop supports it and the destination is inside its service area; it rejects unsupported fulfilment or addresses with `422`. A single order cannot mix listings from different shops.
+
+The order response repeats the selected fulfilment type and relevant details: collection orders include the configured pickup point; delivery orders include the recipient and delivery address needed to complete fulfilment. Delivery contact/address data is personal information: return it only to the customer who placed the order and the seller authorized for that order's shop. Never include it in public catalogue responses, notification status, logs, or error details. Collection-point information is public only when the shop has configured collection.
+
 ## Verification
 
-Open `openapi.yaml` with an OpenAPI 3.1 validator and confirm it parses and all `$ref` values resolve. Check that the paths include seller shops/listings/inventory, public listings, orders, fulfilment transitions, and notification status. For a live implementation, contract tests should cover missing/invalid bearer tokens, foreign-shop access, catalogue cursor/filter validation, stock-conflict behavior, same-key replay, changed-payload key reuse, and each allowed/blocked order transition.
+Run `python -m openapi_spec_validator docs/api/openapi.yaml` (with the validator installed) and confirm all `$ref` values resolve. The collection and `localDelivery` request and response examples are schema-validated. For a live implementation, contract tests should cover missing/invalid bearer tokens, foreign-shop access, catalogue cursor/filter validation, stock-conflict behavior, same-key replay, changed-payload key reuse, delivery-area rejection, and each allowed/blocked order transition.

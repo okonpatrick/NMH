@@ -251,6 +251,22 @@ paths:
               schema: {$ref: '#/components/schemas/PublicListing'}
         default: {$ref: '#/components/responses/Problem'}
 
+  /v1/shops/{shopId}:
+    get:
+      tags: [Shops]
+      operationId: getPublicShop
+      summary: Get a public shop profile and fulfilment options
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/ShopId'}
+      responses:
+        '200':
+          description: Public shop details for planning collection or local delivery.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicShop'}
+        default: {$ref: '#/components/responses/Problem'}
+
   /v1/orders:
     post:
       tags: [Orders]
@@ -264,9 +280,33 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/CreateOrderRequest'}
+            examples:
+              collection:
+                summary: Customer collects from the shop
+                value:
+                  items:
+                    - {listingId: '4a632ea8-4efb-4e3f-9f7b-126e0a1c8247', quantity: 2}
+                  fulfilment:
+                    type: collection
+              localDelivery:
+                summary: Shop delivers to the customer's address
+                value:
+                  items:
+                    - {listingId: '4a632ea8-4efb-4e3f-9f7b-126e0a1c8247', quantity: 1}
+                  fulfilment:
+                    type: local_delivery
+                    recipientName: Alex Customer
+                    contactPhone: '+15555550123'
+                    deliveryAddress:
+                      addressLine1: 1 Example Street
+                      locality: Example City
+                      region: CA
+                      postalCode: '94105'
+                      countryCode: US
+                    deliveryInstructions: Leave at reception.
       responses:
         '201':
-          description: Order accepted and stock reserved; replay returns the original body and status.
+          description: Order accepted and stock reserved; includes the selected fulfilment details. Replay returns the original body and status.
           headers:
             Idempotent-Replay:
               description: True when this response replays a stored outcome.
@@ -274,6 +314,46 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Order'}
+              examples:
+                collection:
+                  summary: Confirmed collection order
+                  value:
+                    id: '935f39ad-08b0-453b-a9b2-ab7a4d05ab63'
+                    publicReference: NMH-EXAMPLE-001
+                    status: confirmed
+                    shop: {id: '769ff19c-6e22-493a-a9c9-caa9a5dc4301', name: Example Shop}
+                    items:
+                      - {listingId: '4a632ea8-4efb-4e3f-9f7b-126e0a1c8247', title: Apples, quantity: 2, unitPrice: '12.50', lineTotal: '25.00'}
+                    currency: USD
+                    total: '25.00'
+                    fulfilment:
+                      type: collection
+                      collectionPoint:
+                        name: Example Shop collection desk
+                        address: {addressLine1: 1 Example Street, locality: Example City, region: CA, postalCode: '94105', countryCode: US}
+                        openingHours: [Mon-Fri 09:00-17:00]
+                        instructions: Show the order reference at the collection desk.
+                    createdAt: '2026-12-14T12:00:00Z'
+                    updatedAt: '2026-12-14T12:00:00Z'
+                localDelivery:
+                  summary: Confirmed local-delivery order
+                  value:
+                    id: '935f39ad-08b0-453b-a9b2-ab7a4d05ab64'
+                    publicReference: NMH-EXAMPLE-002
+                    status: confirmed
+                    shop: {id: '769ff19c-6e22-493a-a9c9-caa9a5dc4301', name: Example Shop}
+                    items:
+                      - {listingId: '4a632ea8-4efb-4e3f-9f7b-126e0a1c8247', title: Apples, quantity: 1, unitPrice: '12.50', lineTotal: '12.50'}
+                    currency: USD
+                    total: '12.50'
+                    fulfilment:
+                      type: local_delivery
+                      recipientName: Alex Customer
+                      contactPhone: '+15555550123'
+                      deliveryAddress: {addressLine1: 1 Example Street, locality: Example City, region: CA, postalCode: '94105', countryCode: US}
+                      deliveryInstructions: Leave at reception.
+                    createdAt: '2026-12-14T12:00:00Z'
+                    updatedAt: '2026-12-14T12:00:00Z'
         '409':
           description: Stock unavailable or key reused with a different request.
           headers:
@@ -288,6 +368,8 @@ paths:
                   value: {type: 'about:blank', title: Conflict, status: 409, code: STOCK_UNAVAILABLE}
                 keyReused:
                   value: {type: 'about:blank', title: Conflict, status: 409, code: IDEMPOTENCY_KEY_REUSED}
+        '422':
+          $ref: '#/components/responses/FulfilmentValidation'
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/orders/{orderId}:
@@ -295,7 +377,7 @@ paths:
       tags: [Orders]
       operationId: getOrder
       summary: Get an order visible to the caller
-      description: Customers may read their own orders; a seller may read an order for a shop they manage.
+      description: Customers may read their own orders; the authorized shop seller may read fulfilment details needed to complete the order. Delivery contact and address data are not visible to other users.
       parameters:
         - {$ref: '#/components/parameters/OrderId'}
       responses:
@@ -417,6 +499,44 @@ components:
       additionalProperties: false
       required: [id, name, slug, status, createdAt]
       properties: {id: {type: string, format: uuid}, name: {type: string}, slug: {type: string}, status: {type: string, enum: [pending, active, suspended, closed]}, createdAt: {type: string, format: date-time}}
+    PublicShop:
+      type: object
+      additionalProperties: false
+      required: [id, name, fulfilmentOptions]
+      description: Collection point is present when collection is offered; delivery area summary is informational.
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        fulfilmentOptions:
+          type: array
+          uniqueItems: true
+          items: {type: string, enum: [collection, local_delivery]}
+        collectionPoint: {$ref: '#/components/schemas/CollectionPoint'}
+        deliveryAreaDescription:
+          type: string
+          description: Public summary only; the server validates each submitted delivery address.
+    CollectionPoint:
+      type: object
+      additionalProperties: false
+      required: [name, address, openingHours, instructions]
+      properties:
+        name: {type: string}
+        address: {$ref: '#/components/schemas/DeliveryAddress'}
+        openingHours:
+          type: array
+          items: {type: string}
+        instructions: {type: string}
+    DeliveryAddress:
+      type: object
+      additionalProperties: false
+      required: [addressLine1, locality, postalCode, countryCode]
+      properties:
+        addressLine1: {type: string, minLength: 1, maxLength: 160}
+        addressLine2: {type: string, maxLength: 160}
+        locality: {type: string, minLength: 1, maxLength: 100}
+        region: {type: string, maxLength: 100}
+        postalCode: {type: string, minLength: 1, maxLength: 20}
+        countryCode: {type: string, pattern: '^[A-Z]{2}$', description: ISO 3166-1 alpha-2 country code.}
     Price:
       type: string
       description: Non-negative decimal amount with at most two fractional digits.
@@ -515,7 +635,7 @@ components:
     CreateOrderRequest:
       type: object
       additionalProperties: false
-      required: [items]
+      required: [items, fulfilment]
       properties:
         items:
           type: array
@@ -529,10 +649,58 @@ components:
             properties:
               listingId: {type: string, format: uuid}
               quantity: {type: integer, minimum: 1, maximum: 99}
+        fulfilment:
+          description: The selected option and the details required to complete it.
+          oneOf:
+            - {$ref: '#/components/schemas/CollectionFulfilmentRequest'}
+            - {$ref: '#/components/schemas/LocalDeliveryFulfilmentRequest'}
+          discriminator:
+            propertyName: type
+            mapping:
+              collection: '#/components/schemas/CollectionFulfilmentRequest'
+              local_delivery: '#/components/schemas/LocalDeliveryFulfilmentRequest'
+    CollectionFulfilmentRequest:
+      type: object
+      additionalProperties: false
+      required: [type]
+      description: Collection needs no delivery address; the shop supplies its public pickup point.
+      properties:
+        type: {type: string, const: collection}
+    LocalDeliveryFulfilmentRequest:
+      type: object
+      additionalProperties: false
+      required: [type, recipientName, contactPhone, deliveryAddress]
+      description: The shop must support local delivery and the complete address must be in its service area.
+      properties:
+        type: {type: string, const: local_delivery}
+        recipientName: {type: string, minLength: 1, maxLength: 120}
+        contactPhone:
+          type: string
+          pattern: '^\+[1-9][0-9]{1,14}$'
+          description: Contact number in E.164 format.
+        deliveryAddress: {$ref: '#/components/schemas/DeliveryAddress'}
+        deliveryInstructions: {type: string, maxLength: 300}
+    CollectionOrderFulfilment:
+      type: object
+      additionalProperties: false
+      required: [type, collectionPoint]
+      properties:
+        type: {type: string, const: collection}
+        collectionPoint: {$ref: '#/components/schemas/CollectionPoint'}
+    LocalDeliveryOrderFulfilment:
+      type: object
+      additionalProperties: false
+      required: [type, recipientName, contactPhone, deliveryAddress]
+      properties:
+        type: {type: string, const: local_delivery}
+        recipientName: {type: string}
+        contactPhone: {type: string, pattern: '^\+[1-9][0-9]{1,14}$'}
+        deliveryAddress: {$ref: '#/components/schemas/DeliveryAddress'}
+        deliveryInstructions: {type: string}
     Order:
       type: object
       additionalProperties: false
-      required: [id, publicReference, status, shop, items, currency, total, createdAt, updatedAt]
+      required: [id, publicReference, status, shop, items, currency, total, fulfilment, createdAt, updatedAt]
       properties:
         id: {type: string, format: uuid}
         publicReference: {type: string}
@@ -559,6 +727,16 @@ components:
               lineTotal: {$ref: '#/components/schemas/OrderAmount'}
         currency: {type: string, pattern: '^[A-Z]{3}$'}
         total: {$ref: '#/components/schemas/OrderAmount'}
+        fulfilment:
+          description: Collection pickup details or private local-delivery contact and address data. Visible only to the customer and authorized shop seller.
+          oneOf:
+            - {$ref: '#/components/schemas/CollectionOrderFulfilment'}
+            - {$ref: '#/components/schemas/LocalDeliveryOrderFulfilment'}
+          discriminator:
+            propertyName: type
+            mapping:
+              collection: '#/components/schemas/CollectionOrderFulfilment'
+              local_delivery: '#/components/schemas/LocalDeliveryOrderFulfilment'
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     NotificationStatus:
@@ -601,3 +779,17 @@ components:
             status: 409
             code: ORDER_STATE_CONFLICT
             detail: The requested transition is not permitted from the current state.
+    FulfilmentValidation:
+      description: Order input is valid JSON but cannot be fulfilled as requested.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            multipleShops:
+              value: {type: 'about:blank', title: Unprocessable Content, status: 422, code: MULTIPLE_SHOPS}
+            fulfilmentUnavailable:
+              value: {type: 'about:blank', title: Unprocessable Content, status: 422, code: FULFILMENT_UNAVAILABLE}
+            deliveryAreaUnsupported:
+              value: {type: 'about:blank', title: Unprocessable Content, status: 422, code: DELIVERY_AREA_UNSUPPORTED}
+            invalidDeliveryAddress:
+              value: {type: 'about:blank', title: Unprocessable Content, status: 422, code: INVALID_DELIVERY_ADDRESS}
