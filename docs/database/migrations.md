@@ -1,0 +1,69 @@
+# PostgreSQL setup and migrations
+
+The application uses PostgreSQL through the `pg` driver. `src/config.js` is the only environment configuration boundary; `DATABASE_URL` is required outside the `test` environment and is never logged. Startup checks the connection before opening the HTTP listener. `/health/live` does not depend on PostgreSQL; `/health/ready` runs a connection check and returns `503` if the database is unavailable.
+
+## Local development
+
+1. Install PostgreSQL and its command-line tools. Create a local database with `createdb nmh_dev`.
+2. Copy `.env.example` to the ignored `.env`, then set `APP_ENV=development` and `DATABASE_URL` to the local `nmh_dev` database. Keep credentials in `.env` or a secret manager, never in the example file.
+3. Run `npm run db:migrate` to apply pending migrations.
+4. Run `npm run db:seed` to add or restore the local sample marketplace records.
+5. Run `npm run db:status` to inspect applied/pending migration versions, then `npm start`. Startup exits with an actionable diagnostic if PostgreSQL cannot be reached.
+
+To clear and recreate the schema in the local development database, run:
+
+```powershell
+npm run db:reset -- --confirm-reset
+```
+
+The reset command refuses unless `APP_ENV=development`, the database name is exactly `nmh_dev`, the host is loopback (`localhost`, `127.0.0.1`, or `::1`), the URL has no connection overrides, and the explicit confirmation flag is present. It drops and recreates only that database's `public` schema, then reapplies the migration chain. Never point it at shared or production data.
+
+The migration runner serializes concurrent runs with a PostgreSQL advisory lock. Each migration and its tracking row are committed in one transaction. `schema_migrations` stores version, filename, and SHA-256 checksum; applied migrations are immutable. Add a new zero-padded migration file for later schema changes rather than editing a shared/applied migration.
+
+## Local sample data
+
+`npm run db:seed` is a local-only, deterministic upsert—not a database reset. It requires `APP_ENV=development` to be explicitly set and a loopback `DATABASE_URL` to the `nmh_dev` database, with no URL overrides. Re-running restores the seed-owned rows to their sample values without deleting unrelated local records. Run it after migrations; it does not run during application startup.
+
+[`local_development.sql`](../../db/seeds/local_development.sql) creates four fictional `.test` users (customer, two sellers, and administrator), two separately owned shops, five listings and inventory balances, two sample order states, scoped idempotency outcomes, outbox records, and queued, delivered, and retryable notification deliveries. There are no passwords or real contact addresses. The retryable notification contains a simulated provider-timeout reason; no provider is contacted. The schema and samples do not represent payment processing.
+
+Use the two seller identities and their separate shops/listings to verify that seller access checks scope records by authenticated owner. The out-of-stock listing and rejected idempotency outcome support later stock-conflict and replay tests. Check a successful seed by querying `shops`, `listings`, `inventory`, `orders`, and `notification_deliveries`; the PostgreSQL integration test applies the seed twice and asserts row counts and baseline stock stay stable.
+
+## Baseline and constraints
+
+[`001_initial_schema.sql`](../../db/migrations/001_initial_schema.sql) creates users, role assignments, shops, listings, inventory, orders and item snapshots, order state history, idempotency results, outbox events, and notification delivery records. It adds foreign keys for shop/listing ownership and order/listing/shop consistency; checks for valid states, positive order quantities, non-negative stock, and reserved stock not exceeding on-hand stock; unique public order references; and customer/operation/idempotency-key uniqueness.
+
+The constraints are a second line of defence, not a replacement for authorization or domain validation. In particular, foreign keys cannot establish that the current request is authorized to act as a seller or customer.
+
+## Index access patterns
+
+| Index | Named access pattern |
+| --- | --- |
+| `users_email_lower_uq` | Case-insensitive identity lookup and duplicate-email prevention. |
+| `user_roles_by_role_idx` | Role-to-user administration; the primary key covers roles for one user. |
+| `shops_slug_uq` | Public shop lookup; `shops_owner_status_idx` supports the seller dashboard. |
+| `listings_shop_slug_uq` and `listings_id_shop_uq` | Shop-local listing URLs and the composite order-item foreign key. |
+| `listings_seller_management_idx` | Seller-scoped listing management by shop, status, and recency. |
+| `listings_catalogue_recent_idx` | Recent published listings for catalogue browsing. |
+| `orders_customer_history_idx` | Customer order history; `orders_shop_fulfilment_idx` supports the seller fulfilment queue. |
+| `orders_public_reference_uq` | Exact public order reference lookup and uniqueness. |
+| `order_items_order_listing_uq` | Order detail lookup and duplicate-line prevention. |
+| `order_history_timeline_idx` | Chronological order-state history. |
+| `order_idempotency_scope_uq` | Exact customer/operation/key lookup and duplicate-submit prevention; `order_idempotency_expiry_idx` supports cleanup. |
+| `outbox_due_events_idx` | Claiming unpublished outbox events due for delivery; `outbox_order_events_idx` supports order event lookup. |
+| `notification_delivery_dedup_uq` | Event/recipient/channel delivery deduplication. |
+| `notification_due_deliveries_idx` | Claiming queued or retryable notification work. |
+| `notification_recipient_status_idx` | Recipient notification status lookup. |
+
+Indexes are scoped to these initial query patterns; add others only when a real access pattern requires them.
+
+## Real PostgreSQL verification
+
+The database integration test creates a random temporary schema and drops only that schema when complete. Point `TEST_DATABASE_URL` at a dedicated test database whose name contains `test`; do not use a production or shared database.
+
+```powershell
+$env:TEST_DATABASE_URL = "<dedicated-test-database-url>"
+npm test
+Remove-Item Env:TEST_DATABASE_URL
+```
+
+The test applies the migration and verifies that PostgreSQL rejects mismatched seller ownership, negative and over-reserved inventory, duplicate order references, cross-shop order items, and duplicate scoped idempotency keys. Without `TEST_DATABASE_URL`, these real-database checks are reported as skipped; other tests still run.

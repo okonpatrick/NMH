@@ -10,7 +10,7 @@ The marketplace links users, seller shops, listings, stock, and orders. Their ow
 
 ## Decision
 
-Use PostgreSQL as the target relational database for persistent marketplace data. This is a design choice; this ADR does not add a database server, driver, schema, or deployment configuration. Model module-owned records with explicit keys and use foreign keys, uniqueness, check constraints, and transactions for invariants that belong in the database as well as in domain logic.
+Use PostgreSQL as the target relational database for persistent marketplace data. The Node application uses the `pg` driver, validates `DATABASE_URL` through the configuration boundary, and checks connectivity before accepting requests. The initial relational baseline is managed by append-only SQL migrations. Model module-owned records with explicit keys and use foreign keys, uniqueness, check constraints, and transactions for invariants that belong in the database as well as in domain logic.
 
 ## Alternatives considered
 
@@ -25,4 +25,4 @@ Use PostgreSQL as the target relational database for persistent marketplace data
 
 ## Verification
 
-When persistence is implemented, verify ownership foreign keys and uniqueness constraints reject invalid references and duplicate idempotency keys; verify an order/inventory transaction rolls back as one unit.
+The PostgreSQL baseline and real-database checks are documented in [database setup and migrations](../database/migrations.md); verify them with `npm run db:migrate`, `npm run db:status`, and `TEST_DATABASE_URL=<dedicated-test-database> npm test`.
