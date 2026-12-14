@@ -2,14 +2,35 @@
 
 ## Run locally
 
-Requires Node.js 20 or newer. No runtime or development dependencies are required.
+Requires Node.js 22.9 or newer. No runtime or development dependencies are required.
 
-```sh
+```powershell
+Copy-Item .env.example .env
 npm start
 npm test
 ```
 
-The HTTP server listens on `PORT`, defaulting to `3000`. `GET /health/live` and `GET /health/ready` return a minimal `200` response. Marketplace routes are registered but intentionally return `501 FEATURE_NOT_IMPLEMENTED` until their feature work and authentication are implemented. They do not read or change marketplace data; do not expose them as production business APIs yet.
+`npm start` loads the ignored local `.env` using Node's built-in environment-file support; actual process environment variables override file values. Do not put real credentials in `.env.example`. The checked-in database URL is only a placeholder; persistence is not connected by this skeleton. For local startup, `DATABASE_URL` can be removed or replaced with a local-only PostgreSQL URL.
+
+## Runtime configuration
+
+`src/config.js` is the single configuration boundary. `loadConfig()` reads and validates settings once at startup and returns a frozen object passed to the HTTP server. Errors name the setting and expected format without echoing configured values. Do not log or serialize the complete config object: `DATABASE_URL` is secret-bearing.
+
+| Environment variable | Classification | Default / validation |
+| --- | --- | --- |
+| `APP_ENV` | Optional | `development`; allowed: `development`, `test`, `staging`, `production`. |
+| `DATABASE_URL` | Required in staging/production; optional in development/test | No default. When set, must be a PostgreSQL URL. The current skeleton does not connect to it yet. |
+| `HOST` | Optional | `127.0.0.1`; valid IP address or hostname. Set an appropriate interface explicitly in deployment. |
+| `PORT` | Optional | `3000`; base-10 integer from `0` to `65535` (`0` requests an ephemeral port). |
+| `LOG_LEVEL` | Optional | `info`; one of `debug`, `info`, `warn`, `error`. |
+| `MAX_REQUEST_BODY_BYTES` | Optional | `65536`; integer from `1024` to `1048576`. Enforced before routing, including streamed/chunked request bodies. |
+| `NODE_ENV` | Development/test convention only | Not used for application behavior; use `APP_ENV` as the configuration source of truth. |
+
+Use `.env` only for local development. Staging and production inject environment-specific settings through the deployment platform/secret manager; environment variables override `.env`. Never commit `.env`, credentials, tokens, or real connection strings. Invalid/missing production configuration stops startup with a safe actionable message.
+
+The HTTP body-size cap is supported and enforced by the Node server. Rate limiting is not implemented in this skeleton; configure it at the shared ingress/API gateway when deployed rather than relying on a per-process memory counter.
+
+The HTTP server listens on the validated `HOST` and `PORT`. `GET /health/live` and `GET /health/ready` return minimal `200` responses. Marketplace routes are registered but intentionally return `501 FEATURE_NOT_IMPLEMENTED` until their feature work and authentication are implemented. They do not read or change marketplace data; do not expose them as production business APIs yet.
 
 ## Application and module layout
 
@@ -34,4 +55,4 @@ Unknown method/path combinations return a stable JSON `404 NOT_FOUND`. Unexpecte
 
 ## Verification
 
-`npm test` exercises the HTTP entry, health routes, module delegation, unknown routes, and safe error handling using Node's built-in test runner.
+`npm test` exercises configuration defaults and validation, secret-safe diagnostics, request-size enforcement, the HTTP entry, health routes, module delegation, unknown routes, and safe error handling using Node's built-in test runner.

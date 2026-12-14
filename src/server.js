@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
+import { loadConfig } from "./config.js";
 import { registerRoutes } from "./http/routes.js";
 import { createCatalogueService } from "./modules/catalogue/index.js";
 import { createIdentityService } from "./modules/identity/index.js";
@@ -29,13 +30,85 @@ function sendJson(response, statusCode, body, requestId) {
   response.end(JSON.stringify(body));
 }
 
-export function createApplication({ modules = createModuleServices(), logger = console } = {}) {
+const LOG_LEVEL_PRIORITY = { debug: 10, info: 20, warn: 30, error: 40 };
+
+function createLogger(level) {
+  function write(severity, event) {
+    if (LOG_LEVEL_PRIORITY[severity] < LOG_LEVEL_PRIORITY[level]) {
+      return;
+    }
+    const output = severity === "error" ? console.error : console.log;
+    output(JSON.stringify({ level: severity, ...event }));
+  }
+
+  return {
+    info: (event) => write("info", event),
+    error: (event) => write("error", event),
+  };
+}
+
+async function isWithinBodyLimit(request, maximumBytes) {
+  const contentLength = request.headers["content-length"];
+  if (contentLength !== undefined && Number(contentLength) > maximumBytes) {
+    return false;
+  }
+
+  return new Promise((resolve, reject) => {
+    let receivedBytes = 0;
+    const cleanup = () => {
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("error", onError);
+    };
+    const onData = (chunk) => {
+      receivedBytes += chunk.length;
+      if (receivedBytes > maximumBytes) {
+        cleanup();
+        request.pause();
+        resolve(false);
+      }
+    };
+    const onEnd = () => {
+      cleanup();
+      resolve(true);
+    };
+    const onError = (error) => {
+      cleanup();
+      reject(error);
+    };
+    request.on("data", onData);
+    request.once("end", onEnd);
+    request.once("error", onError);
+  });
+}
+
+export function createApplication({
+  config = loadConfig(),
+  modules = createModuleServices(),
+  logger = createLogger(config.logLevel),
+} = {}) {
   const routes = registerRoutes(modules);
 
   return createServer(async (request, response) => {
     const requestId = randomUUID();
 
     try {
+      if (!(await isWithinBodyLimit(request, config.maxRequestBodyBytes))) {
+        response.setHeader("Connection", "close");
+        response.once("finish", () => request.destroy());
+        return sendJson(
+          response,
+          413,
+          {
+            error: {
+              code: "CONTENT_TOO_LARGE",
+              message: "Request body exceeds the allowed size.",
+            },
+          },
+          requestId,
+        );
+      }
+
       const url = new URL(request.url, "http://localhost");
 
       if (request.method === "GET" && url.pathname === "/health/live") {
@@ -78,6 +151,9 @@ export function createApplication({ modules = createModuleServices(), logger = c
 
       return sendJson(response, 200, result, requestId);
     } catch {
+      if (response.destroyed || response.headersSent) {
+        return;
+      }
       logger.error?.({ event: "http.unhandled_error", requestId });
       return sendJson(
         response,
@@ -89,19 +165,28 @@ export function createApplication({ modules = createModuleServices(), logger = c
   });
 }
 
-export function startServer({ port = Number(process.env.PORT ?? 3000) } = {}) {
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error("PORT must be an integer between 0 and 65535.");
-  }
-
-  const server = createApplication();
-  server.listen(port, () => {
+export function startServer({
+  config = loadConfig(),
+  logger = createLogger(config.logLevel),
+} = {}) {
+  const server = createApplication({ config, logger });
+  server.listen(config.port, config.host, () => {
     const address = server.address();
-    console.log(`Neighbourhood Market Hub listening on port ${address.port}`);
+    logger.info({
+      event: "http.server_started",
+      environment: config.appEnvironment,
+      host: config.host,
+      port: address.port,
+    });
   });
   return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  startServer();
+  try {
+    startServer();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }

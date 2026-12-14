@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { afterEach, test } from "node:test";
+import { loadConfig } from "../src/config.js";
 import { createApplication, createModuleServices } from "../src/server.js";
 
 const servers = new Set();
 
 async function startApplication(options) {
-  const server = createApplication(options);
+  const server = createApplication({
+    config: loadConfig({ APP_ENV: "test" }),
+    ...options,
+  });
   servers.add(server);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -86,4 +90,39 @@ test("unexpected errors return a safe response and log only correlation data", a
   assert.deepEqual(events, [
     { event: "http.unhandled_error", requestId: response.headers.get("x-request-id") },
   ]);
+});
+
+test("request bodies over the configured limit are rejected before routing", async () => {
+  const config = { ...loadConfig({ APP_ENV: "test" }), maxRequestBodyBytes: 1024 };
+  const baseUrl = await startApplication({ config });
+  const response = await fetch(`${baseUrl}/v1/orders`, {
+    method: "POST",
+    body: "x".repeat(1025),
+  });
+
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), {
+    error: {
+      code: "CONTENT_TOO_LARGE",
+      message: "Request body exceeds the allowed size.",
+    },
+  });
+});
+
+test("chunked request bodies over the configured limit are rejected", async () => {
+  const config = { ...loadConfig({ APP_ENV: "test" }), maxRequestBodyBytes: 1024 };
+  const baseUrl = await startApplication({ config });
+  const response = await fetch(`${baseUrl}/v1/orders`, {
+    method: "POST",
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1025));
+        controller.close();
+      },
+    }),
+    duplex: "half",
+  });
+
+  assert.equal(response.status, 413);
+  assert.equal(response.headers.get("connection"), "close");
 });
