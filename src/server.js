@@ -35,6 +35,7 @@ function sendJson(response, statusCode, body, requestId) {
 const LOG_LEVEL_PRIORITY = { debug: 10, info: 20, warn: 30, error: 40 };
 const REQUIRED_LOG_EVENTS = new Set(["http.server_started", "http.request_completed"]);
 const SERVICE_NAME = "neighbourhood-market-hub";
+const READINESS_TIMEOUT_MS = 1000;
 const SAFE_LOG_FIELDS = new Set([
   "event",
   "request_id",
@@ -84,6 +85,18 @@ export function createLogger(level) {
     warn: (event) => write("warn", event),
     error: (event) => write("error", event),
   };
+}
+
+function withTimeout(promise, timeoutMs) {
+  let timer;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error("Readiness dependency check timed out");
+      error.code = "ETIMEDOUT";
+      reject(error);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 function getRequestId(request) {
@@ -158,6 +171,53 @@ export function createApplication({
   database = null,
 } = {}) {
   const routes = registerRoutes(modules);
+  const metrics = {
+    requests_total: 0,
+    request_outcomes: {
+      success: 0,
+      client_error: 0,
+      server_error: 0,
+      other: 0,
+    },
+    readiness: {
+      state: "unknown",
+      checks_total: 0,
+      ready_total: 0,
+      not_ready_total: 0,
+      database_failures_total: 0,
+    },
+  };
+
+  function recordReadinessFailure(requestId, errorCode) {
+    const shouldLogFailure = metrics.readiness.state !== "not_ready";
+    metrics.readiness.checks_total += 1;
+    metrics.readiness.not_ready_total += 1;
+    metrics.readiness.database_failures_total += 1;
+    metrics.readiness.state = "not_ready";
+    if (shouldLogFailure) {
+      logger.error?.({
+        event: "database.readiness_failed",
+        request_id: requestId,
+        dependency: "database",
+        error_code: errorCode,
+      });
+    }
+  }
+
+  function recordReadinessSuccess(requestId) {
+    const recovered = metrics.readiness.state === "not_ready";
+    metrics.readiness.checks_total += 1;
+    metrics.readiness.ready_total += 1;
+    metrics.readiness.state = "ready";
+    if (recovered) {
+      logger.info?.({
+        event: "database.readiness_recovered",
+        request_id: requestId,
+        dependency: "database",
+        outcome: "ready",
+      });
+    }
+  }
 
   return createServer(async (request, response) => {
     const requestId = getRequestId(request);
@@ -166,8 +226,23 @@ export function createApplication({
     let routeTemplate = "unmatched";
     response.once("finish", () => {
       const statusCode = response.statusCode;
+      metrics.requests_total += 1;
+      const outcome =
+        statusCode >= 500
+          ? "server_error"
+          : statusCode >= 400
+            ? "client_error"
+            : statusCode >= 200 && statusCode < 300
+              ? "success"
+              : "other";
+      metrics.request_outcomes[outcome] += 1;
       const severity =
-        statusCode >= 500 ? "error" : statusCode >= 400 ? "warn" : "info";
+        statusCode >= 500 &&
+        !(statusCode === 503 && routeTemplate === "/health/ready")
+          ? "error"
+          : statusCode >= 400
+            ? "warn"
+            : "info";
       logger[severity]?.({
         event: "http.request_completed",
         request_id: requestId,
@@ -184,7 +259,11 @@ export function createApplication({
         (candidate) =>
           candidate.method === request.method && candidate.pattern.test(url.pathname),
       );
-      if (url.pathname === "/health/live" || url.pathname === "/health/ready") {
+      if (
+        url.pathname === "/health/live" ||
+        url.pathname === "/health/ready" ||
+        url.pathname === "/health/metrics"
+      ) {
         routeTemplate = url.pathname;
       } else if (matchedRoute) {
         routeTemplate = matchedRoute.template;
@@ -212,19 +291,48 @@ export function createApplication({
 
       if (request.method === "GET" && url.pathname === "/health/ready") {
         if (!database) {
-          return sendJson(response, 503, { status: "not_ready" }, requestId);
+          recordReadinessFailure(requestId, "DATABASE_NOT_CONFIGURED");
+          return sendJson(
+            response,
+            503,
+            { status: "not_ready", dependency: "database" },
+            requestId,
+          );
         }
         try {
-          await database.checkConnection();
+          await withTimeout(
+            Promise.resolve().then(() =>
+              database.checkConnection({ timeoutMs: READINESS_TIMEOUT_MS }),
+            ),
+            READINESS_TIMEOUT_MS,
+          );
+          recordReadinessSuccess(requestId);
           return sendJson(response, 200, { status: "ready" }, requestId);
         } catch (error) {
-          logger.error?.({
-            event: "database.readiness_failed",
-            request_id: requestId,
-            error_code: databaseErrorCode(error) ?? "DATABASE_UNAVAILABLE",
-          });
-          return sendJson(response, 503, { status: "not_ready" }, requestId);
+          recordReadinessFailure(
+            requestId,
+            databaseErrorCode(error) ?? "DATABASE_UNAVAILABLE",
+          );
+          return sendJson(
+            response,
+            503,
+            { status: "not_ready", dependency: "database" },
+            requestId,
+          );
         }
+      }
+
+      if (request.method === "GET" && url.pathname === "/health/metrics") {
+        return sendJson(
+          response,
+          200,
+          {
+            requests_total: metrics.requests_total,
+            request_outcomes: { ...metrics.request_outcomes },
+            readiness: { ...metrics.readiness },
+          },
+          requestId,
+        );
       }
 
       if (!matchedRoute) {

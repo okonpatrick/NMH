@@ -133,16 +133,23 @@ test("valid request IDs are echoed and logged with safe route templates", async 
   assert.equal(JSON.stringify(events).includes("example.test"), false);
 });
 
-test("readiness requires a successful database connection check", async () => {
+test("liveness remains healthy through database failure and readiness is counted safely", async () => {
   const unavailableBaseUrl = await startApplication();
   const unavailable = await fetch(`${unavailableBaseUrl}/health/ready`);
   assert.equal(unavailable.status, 503);
-  assert.deepEqual(await unavailable.json(), { status: "not_ready" });
+  assert.deepEqual(await unavailable.json(), {
+    status: "not_ready",
+    dependency: "database",
+  });
 
   const events = [];
+  let databaseAvailable = false;
   const failedBaseUrl = await startApplication({
     database: {
       checkConnection: async () => {
+        if (databaseAvailable) {
+          return;
+        }
         const error = new Error("database credentials must not escape");
         error.code = "ECONNREFUSED";
         throw error;
@@ -150,26 +157,122 @@ test("readiness requires a successful database connection check", async () => {
     },
     logger: captureLogger(events),
   });
-  const failed = await fetch(`${failedBaseUrl}/health/ready`);
-  assert.equal(failed.status, 503);
-  assert.deepEqual(await failed.json(), { status: "not_ready" });
+  const live = await fetch(`${failedBaseUrl}/health/live`);
+  assert.equal(live.status, 200);
+  assert.deepEqual(await live.json(), { status: "live" });
+  assert.equal(events.some((event) => event.event === "database.readiness_failed"), false);
+
+  const notFound = await fetch(`${failedBaseUrl}/missing`);
+  assert.equal(notFound.status, 404);
+  await notFound.text();
+  const failedResponses = [];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const failed = await fetch(`${failedBaseUrl}/health/ready`);
+    assert.equal(failed.status, 503);
+    assert.deepEqual(await failed.json(), {
+      status: "not_ready",
+      dependency: "database",
+    });
+    failedResponses.push(failed);
+  }
+
+  const failedMetricsResponse = await fetch(`${failedBaseUrl}/health/metrics`);
+  const failedMetrics = await failedMetricsResponse.json();
+  assert.equal(failedMetrics.requests_total, 4);
+  assert.deepEqual(failedMetrics.request_outcomes, {
+    success: 1,
+    client_error: 1,
+    server_error: 2,
+    other: 0,
+  });
+  assert.deepEqual(failedMetrics.readiness, {
+    state: "not_ready",
+    checks_total: 2,
+    ready_total: 0,
+    not_ready_total: 2,
+    database_failures_total: 2,
+  });
+  const readinessFailures = events.filter(
+    (event) => event.event === "database.readiness_failed",
+  );
+  assert.equal(readinessFailures.length, 1);
+  assert.deepEqual(readinessFailures[0], {
+    level: "error",
+    event: "database.readiness_failed",
+    request_id: failedResponses[0].headers.get("x-request-id"),
+    dependency: "database",
+    error_code: "ECONNREFUSED",
+  });
+  assert.equal(
+    events.filter(
+      (event) =>
+        event.event === "http.request_completed" &&
+        event.route === "/health/ready" &&
+        event.status_code === 503 &&
+        event.level === "warn",
+    ).length,
+    2,
+  );
+  assert.equal(JSON.stringify(events).includes("database credentials"), false);
+
+  databaseAvailable = true;
+  const ready = await fetch(`${failedBaseUrl}/health/ready`);
+  assert.equal(ready.status, 200);
+  assert.deepEqual(await ready.json(), { status: "ready" });
+  assert.ok(events.some((event) => event.event === "database.readiness_recovered"));
+
+  const recoveredMetricsResponse = await fetch(`${failedBaseUrl}/health/metrics`);
+  const recoveredMetrics = await recoveredMetricsResponse.json();
+  assert.equal(recoveredMetrics.requests_total, 6);
+  assert.deepEqual(recoveredMetrics.request_outcomes, {
+    success: 3,
+    client_error: 1,
+    server_error: 2,
+    other: 0,
+  });
+  assert.deepEqual(recoveredMetrics.readiness, {
+    state: "ready",
+    checks_total: 3,
+    ready_total: 1,
+    not_ready_total: 2,
+    database_failures_total: 2,
+  });
+});
+
+test("readiness bounds a stalled database check and reports a safe timeout category", async () => {
+  const events = [];
+  let timeoutMs;
+  const baseUrl = await startApplication({
+    database: {
+      checkConnection: (options) => {
+        timeoutMs = options.timeoutMs;
+        return new Promise(() => {});
+      },
+    },
+    logger: captureLogger(events),
+  });
+  const startedAt = Date.now();
+  const response = await fetch(`${baseUrl}/health/ready`);
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(timeoutMs, 1000);
+  assert.ok(elapsedMs < 2500);
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), {
+    status: "not_ready",
+    dependency: "database",
+  });
   assert.deepEqual(
     events.find((event) => event.event === "database.readiness_failed"),
     {
       level: "error",
       event: "database.readiness_failed",
-      request_id: failed.headers.get("x-request-id"),
-      error_code: "ECONNREFUSED",
+      request_id: response.headers.get("x-request-id"),
+      dependency: "database",
+      error_code: "ETIMEDOUT",
     },
   );
-  assert.ok(events.some((event) => event.event === "http.request_completed"));
-
-  const readyBaseUrl = await startApplication({
-    database: { checkConnection: async () => {} },
-  });
-  const ready = await fetch(`${readyBaseUrl}/health/ready`);
-  assert.equal(ready.status, 200);
-  assert.deepEqual(await ready.json(), { status: "ready" });
+  assert.equal(JSON.stringify(events).includes("timed out"), false);
 });
 
 test("server startup checks database connectivity before listening", async () => {

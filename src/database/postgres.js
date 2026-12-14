@@ -25,7 +25,9 @@ export function databaseErrorCode(error) {
 }
 
 function connectionFailure(error) {
-  const code = databaseErrorCode(error);
+  const code =
+    databaseErrorCode(error) ??
+    (error?.message === "Query read timeout" ? "ETIMEDOUT" : undefined);
   const failure = new Error(
     `PostgreSQL connection check failed${code ? ` (${code})` : ""}. ` +
       "Verify DATABASE_URL and that PostgreSQL is available.",
@@ -62,9 +64,9 @@ export function createPostgresDatabase(databaseUrl, { logger = console } = {}) {
         throw connectionFailure(error);
       }
     },
-    async checkConnection() {
+    async checkConnection({ timeoutMs } = {}) {
       try {
-        await pool.query("SELECT 1");
+        await pool.query({ text: "SELECT 1", query_timeout: timeoutMs });
       } catch (error) {
         throw connectionFailure(error);
       }

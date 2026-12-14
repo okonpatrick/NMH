@@ -35,7 +35,7 @@ Use `.env` only for local development. Staging and production inject environment
 
 The HTTP body-size cap is supported and enforced by the Node server. Rate limiting is not implemented in this skeleton; configure it at the shared ingress/API gateway when deployed rather than relying on a per-process memory counter.
 
-The HTTP server listens on the validated `HOST` and `PORT`. `GET /health/live` checks only process liveness; `GET /health/ready` verifies PostgreSQL connectivity and returns `503` while unavailable. Marketplace routes are registered but intentionally return `501 FEATURE_NOT_IMPLEMENTED` until their feature work and authentication are implemented. They do not yet read or change marketplace data; do not expose them as production business APIs yet.
+The HTTP server listens on the validated `HOST` and `PORT`. `GET /health/live` checks only process liveness; `GET /health/ready` verifies PostgreSQL connectivity and returns `503` while unavailable; `GET /health/metrics` reports aggregate in-process counters. Keep all health and metrics endpoints on a private/internal interface. See the [health, readiness, and operations guide](docs/observability/health-readiness.md) for response semantics and operational checks. Marketplace routes are registered but intentionally return `501 FEATURE_NOT_IMPLEMENTED` until their feature work and authentication are implemented. They do not yet read or change marketplace data; do not expose them as production business APIs yet.
 
 See [database setup and migrations](docs/database/migrations.md) for migration commands, reset safeguards, schema guarantees, and index access patterns.
 

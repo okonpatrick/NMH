@@ -8,7 +8,7 @@ The HTTP service writes one JSON record per log event to stdout/stderr. Every re
 
 `X-Request-ID` accepts a UUID in the standard 8-4-4-4-12 hexadecimal form. Valid inbound IDs are normalized to lowercase. Missing or invalid values are replaced with a generated UUID. The active value is returned in `X-Request-ID` on HTTP responses and is logged as `request_id`; treat it only as a correlation token, never as identity or authorization.
 
-Every completed response emits `http.request_completed` with `request_id`, `http_method`, a route template (for example `/v1/orders/{id}`), `status_code`, and `duration_ms`. It never logs the raw path, query string, or request body. Responses below 400 log at `info`, 4xx responses at `warn`, and 5xx responses at `error`.
+Every completed response emits `http.request_completed` with `request_id`, `http_method`, a route template (for example `/v1/orders/{id}`), `status_code`, and `duration_ms`. It never logs the raw path, query string, or request body. Responses below 400 log at `info`, 4xx responses at `warn`, and 5xx responses at `error`, except a `503` from `/health/ready`, which is `warn` to avoid repeated error-level probe logs. The separate `database.readiness_failed` error event is emitted on transition to not-ready, and `database.readiness_recovered` marks recovery.
 
 ## Events and allowed fields
 
@@ -16,7 +16,8 @@ Every completed response emits `http.request_completed` with `request_id`, `http
 | --- | --- | --- |
 | `http.server_started` | `info` | `environment`, `host`, `port` |
 | `config.validation_failed` | `error` | `config_key`, safe validation `reason` |
-| `database.startup_failed`, `database.readiness_failed`, `database.idle_client_error` | `error` | `request_id` when available, sanitized `error_code` |
+| `database.startup_failed`, `database.readiness_failed`, `database.idle_client_error` | `error` | `request_id` when available, `dependency`, sanitized `error_code` |
+| `database.readiness_recovered` | `info` | `request_id`, `dependency`, `outcome` |
 | `http.unhandled_error` | `error` | `request_id`, sanitized `error_code` |
 | `http.request_completed` | status-based | `request_id`, `http_method`, route template, `status_code`, `duration_ms` |
 
