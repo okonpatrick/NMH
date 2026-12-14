@@ -1,0 +1,876 @@
+openapi: 3.1.0
+info:
+  title: Neighbourhood Market Hub API
+  version: 1.0.0
+  description: Initial client contract for customer and seller marketplace workflows.
+servers:
+  - url: https://api.example.invalid
+    description: Replace with the environment-specific API origin.
+security:
+  - bearerAuth: []
+paths:
+  /v1/me:
+    get:
+      tags: [Identity]
+      operationId: getCurrentUser
+      summary: Get the authenticated user's identity and roles
+      responses:
+        '200':
+          description: Verified identity.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CurrentUser'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/seller/shop-applications:
+    post:
+      tags: [Shops]
+      operationId: submitShopApplication
+      summary: Apply to open a seller shop
+      description: Requires an authenticated user. Approval is performed by marketplace administration.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopApplicationRequest'}
+      responses:
+        '201':
+          description: Application created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopApplication'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/admin/shop-applications/{applicationId}:
+    get:
+      tags: [Shops]
+      operationId: reviewShopApplication
+      summary: Review a seller shop application
+      description: Requires a verified administrator role. Read-only; records the reviewer and review time. Applicants must use their own seller application resource.
+      parameters:
+        - {$ref: '#/components/parameters/ApplicationId'}
+      responses:
+        '200':
+          description: Application details for administrator review.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminShopApplication'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/admin/shop-applications/{applicationId}/decision:
+    parameters:
+      - {$ref: '#/components/parameters/ApplicationId'}
+    post:
+      tags: [Shops]
+      operationId: decideShopApplication
+      summary: Approve or reject a pending seller application
+      description: Requires a verified administrator role. Requires a non-empty reason. Approve provisions a shop for the verified applicant and grants seller role; reject preserves the application without provisioning. The decision, provisioning, role grant, and audit outcome are atomic and retry-safe. An application can only be decided while pending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopApplicationDecisionRequest'}
+            examples:
+              approve:
+                value: {decision: approve, reason: Seller identity and shop details verified.}
+              reject:
+                value: {decision: reject, reason: Submitted shop details could not be verified.}
+      responses:
+        '200':
+          description: Application decision recorded; repeated identical decisions return the recorded result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminShopApplication'}
+        '409':
+          description: Application is no longer pending or has a conflicting recorded decision.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Conflict, status: 409, code: APPLICATION_ALREADY_DECIDED}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/seller/shops:
+    get:
+      tags: [Shops]
+      operationId: listMyShops
+      summary: List shops the caller may manage
+      responses:
+        '200':
+          description: Shops owned by the authenticated seller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Shop'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/seller/shops/{shopId}:
+    parameters:
+      - {$ref: '#/components/parameters/ShopId'}
+    get:
+      tags: [Shops]
+      operationId: getSellerShop
+      summary: Get a shop the caller may manage
+      responses:
+        '200':
+          description: Seller shop.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Shop'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/seller/shops/{shopId}/listings:
+    parameters:
+      - {$ref: '#/components/parameters/ShopId'}
+    get:
+      tags: [Listings]
+      operationId: listSellerListings
+      summary: List listings in an owned shop
+      parameters:
+        - {$ref: '#/components/parameters/PageSize'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: Seller listings in stable creation order.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SellerListingPage'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Listings]
+      operationId: createListing
+      summary: Create a draft listing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateListingRequest'}
+      responses:
+        '201':
+          description: Draft listing created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Listing'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/seller/shops/{shopId}/listings/{listingId}:
+    parameters:
+      - {$ref: '#/components/parameters/ShopId'}
+      - {$ref: '#/components/parameters/ListingId'}
+    patch:
+      tags: [Listings]
+      operationId: updateListing
+      summary: Update editable listing details
+      description: Listing identity and shop ownership cannot be changed here.
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: {$ref: '#/components/schemas/UpdateListingRequest'}
+      responses:
+        '200':
+          description: Updated listing.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Listing'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/seller/shops/{shopId}/listings/{listingId}/publication:
+    parameters:
+      - {$ref: '#/components/parameters/ShopId'}
+      - {$ref: '#/components/parameters/ListingId'}
+    post:
+      tags: [Listings]
+      operationId: changeListingPublication
+      summary: Publish or pause an owned listing
+      description: Publishing requires an active shop and valid listing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: {type: string, enum: [publish, pause]}
+      responses:
+        '200':
+          description: Updated publication state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Listing'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/seller/shops/{shopId}/listings/{listingId}/inventory:
+    parameters:
+      - {$ref: '#/components/parameters/ShopId'}
+      - {$ref: '#/components/parameters/ListingId'}
+    get:
+      tags: [Inventory]
+      operationId: getSellerInventory
+      summary: Read inventory for an owned listing
+      responses:
+        '200':
+          description: Inventory quantities; reserved quantity is not directly editable.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Inventory'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/seller/shops/{shopId}/listings/{listingId}/inventory/adjustments:
+    parameters:
+      - {$ref: '#/components/parameters/ShopId'}
+      - {$ref: '#/components/parameters/ListingId'}
+    post:
+      tags: [Inventory]
+      operationId: adjustInventory
+      summary: Apply a stock adjustment
+      description: Delta changes on-hand stock; the result cannot be below reserved stock or zero.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InventoryAdjustmentRequest'}
+      responses:
+        '200':
+          description: Adjustment applied.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Inventory'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/listings:
+    get:
+      tags: [Listings]
+      operationId: browseListings
+      summary: Browse published listings
+      description: Anonymous. Price filters/sorts require currency; cursors are bound to the original filters and sort.
+      security: []
+      parameters:
+        - name: shopId
+          in: query
+          description: Filter to one active shop.
+          schema: {type: string, format: uuid}
+        - name: q
+          in: query
+          description: Case-insensitive substring match in the title.
+          schema: {type: string, minLength: 1, maxLength: 100}
+        - name: minPrice
+          in: query
+          schema: {$ref: '#/components/schemas/Price'}
+        - name: maxPrice
+          in: query
+          schema: {$ref: '#/components/schemas/Price'}
+        - name: currency
+          in: query
+          description: Required with a price filter or price sort.
+          schema: {type: string, pattern: '^[A-Z]{3}$'}
+        - name: sort
+          in: query
+          description: Price sorts use listing ID as a stable tie-breaker.
+          schema: {type: string, enum: [newest, price_asc, price_desc], default: newest}
+        - {$ref: '#/components/parameters/PageSize'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: A page of currently published listings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ListingPage'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/listings/{listingId}:
+    get:
+      tags: [Listings]
+      operationId: getPublicListing
+      summary: Get a published listing
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/ListingId'}
+      responses:
+        '200':
+          description: Published listing; availability is exposed without exact stock counts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicListing'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/shops/{shopId}:
+    get:
+      tags: [Shops]
+      operationId: getPublicShop
+      summary: Get a public shop profile and fulfilment options
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/ShopId'}
+      responses:
+        '200':
+          description: Public shop details for planning collection or local delivery.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicShop'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/orders:
+    post:
+      tags: [Orders]
+      operationId: submitOrder
+      summary: Submit an order
+      description: One shop per order. Prices and customer identity come from trusted server-side data. Successful and business-rejected outcomes are replayed for 30 days.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateOrderRequest'}
+            examples:
+              collection:
+                summary: Customer collects from the shop
+                value:
+                  items:
+                    - {listingId: '4a632ea8-4efb-4e3f-9f7b-126e0a1c8247', quantity: 2}
+                  fulfilment:
+                    type: collection
+              localDelivery:
+                summary: Shop delivers to the customer's address
+                value:
+                  items:
+                    - {listingId: '4a632ea8-4efb-4e3f-9f7b-126e0a1c8247', quantity: 1}
+                  fulfilment:
+                    type: local_delivery
+                    recipientName: Alex Customer
+                    contactPhone: '+15555550123'
+                    deliveryAddress:
+                      addressLine1: 1 Example Street
+                      locality: Example City
+                      region: CA
+                      postalCode: '94105'
+                      countryCode: US
+                    deliveryInstructions: Leave at reception.
+      responses:
+        '201':
+          description: Order accepted and stock reserved; includes the selected fulfilment details. Replay returns the original body and status.
+          headers:
+            Idempotent-Replay:
+              description: True when this response replays a stored outcome.
+              schema: {type: boolean}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Order'}
+              examples:
+                collection:
+                  summary: Confirmed collection order
+                  value:
+                    id: '935f39ad-08b0-453b-a9b2-ab7a4d05ab63'
+                    publicReference: NMH-EXAMPLE-001
+                    status: confirmed
+                    shop: {id: '769ff19c-6e22-493a-a9c9-caa9a5dc4301', name: Example Shop}
+                    items:
+                      - {listingId: '4a632ea8-4efb-4e3f-9f7b-126e0a1c8247', title: Apples, quantity: 2, unitPrice: '12.50', lineTotal: '25.00'}
+                    currency: USD
+                    total: '25.00'
+                    fulfilment:
+                      type: collection
+                      collectionPoint:
+                        name: Example Shop collection desk
+                        address: {addressLine1: 1 Example Street, locality: Example City, region: CA, postalCode: '94105', countryCode: US}
+                        openingHours: [Mon-Fri 09:00-17:00]
+                        instructions: Show the order reference at the collection desk.
+                    createdAt: '2026-12-14T12:00:00Z'
+                    updatedAt: '2026-12-14T12:00:00Z'
+                localDelivery:
+                  summary: Confirmed local-delivery order
+                  value:
+                    id: '935f39ad-08b0-453b-a9b2-ab7a4d05ab64'
+                    publicReference: NMH-EXAMPLE-002
+                    status: confirmed
+                    shop: {id: '769ff19c-6e22-493a-a9c9-caa9a5dc4301', name: Example Shop}
+                    items:
+                      - {listingId: '4a632ea8-4efb-4e3f-9f7b-126e0a1c8247', title: Apples, quantity: 1, unitPrice: '12.50', lineTotal: '12.50'}
+                    currency: USD
+                    total: '12.50'
+                    fulfilment:
+                      type: local_delivery
+                      recipientName: Alex Customer
+                      contactPhone: '+15555550123'
+                      deliveryAddress: {addressLine1: 1 Example Street, locality: Example City, region: CA, postalCode: '94105', countryCode: US}
+                      deliveryInstructions: Leave at reception.
+                    createdAt: '2026-12-14T12:00:00Z'
+                    updatedAt: '2026-12-14T12:00:00Z'
+        '409':
+          description: Stock unavailable or key reused with a different request.
+          headers:
+            Idempotent-Replay:
+              description: True only when a stored outcome is replayed.
+              schema: {type: boolean}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                stockUnavailable:
+                  value: {type: 'about:blank', title: Conflict, status: 409, code: STOCK_UNAVAILABLE}
+                keyReused:
+                  value: {type: 'about:blank', title: Conflict, status: 409, code: IDEMPOTENCY_KEY_REUSED}
+        '422':
+          $ref: '#/components/responses/FulfilmentValidation'
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/orders/{orderId}:
+    get:
+      tags: [Orders]
+      operationId: getOrder
+      summary: Get an order visible to the caller
+      description: Customers may read their own orders; the authorized shop seller may read fulfilment details needed to complete the order. Delivery contact and address data are not visible to other users.
+      parameters:
+        - {$ref: '#/components/parameters/OrderId'}
+      responses:
+        '200':
+          description: Order details and immutable purchase snapshots.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Order'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/seller/orders/{orderId}/transitions:
+    parameters:
+      - {$ref: '#/components/parameters/OrderId'}
+    post:
+      tags: [Orders]
+      operationId: transitionOrder
+      summary: Apply a permitted fulfilment transition
+      description: Confirmed may become fulfilling or cancelled; fulfilling may become fulfilled or cancelled. Terminal states cannot change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [toStatus]
+              properties:
+                toStatus: {type: string, enum: [fulfilling, fulfilled, cancelled]}
+                reason: {type: string, maxLength: 240}
+      responses:
+        '200':
+          description: Updated order and state history entry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Order'}
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/orders/{orderId}/notifications:
+    get:
+      tags: [Notifications]
+      operationId: getOrderNotificationStatus
+      summary: Get notification delivery status visible to the caller
+      description: Does not expose recipient addresses, provider errors, or message content.
+      parameters:
+        - {$ref: '#/components/parameters/OrderId'}
+      responses:
+        '200':
+          description: Customer-facing delivery state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/NotificationStatus'}
+        default: {$ref: '#/components/responses/Problem'}
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-lived access token from the configured external OpenID Connect provider.
+  parameters:
+    ShopId:
+      name: shopId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    ListingId:
+      name: listingId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    ApplicationId:
+      name: applicationId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    PageSize:
+      name: pageSize
+      in: query
+      description: Results per page; defaults to 20.
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque next-page token; omit for the first page.
+      schema: {type: string, minLength: 1, maxLength: 512}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key scoped to the authenticated user and operation; retained at least 30 days.
+      schema: {type: string, minLength: 16, maxLength: 255}
+  schemas:
+    CurrentUser:
+      type: object
+      additionalProperties: false
+      required: [id, roles]
+      properties: {id: {type: string, format: uuid}, roles: {type: array, uniqueItems: true, items: {type: string, enum: [customer, seller, administrator]}}}
+    ShopApplicationRequest:
+      type: object
+      additionalProperties: false
+      required: [name, slug, description]
+      properties: {name: {type: string, minLength: 1, maxLength: 120}, slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 80}, description: {type: string, maxLength: 2000}}
+    ShopApplication:
+      type: object
+      additionalProperties: false
+      required: [id, name, slug, status, submittedAt]
+      properties: {id: {type: string, format: uuid}, name: {type: string}, slug: {type: string}, status: {type: string, enum: [pending, approved, rejected]}, submittedAt: {type: string, format: date-time}}
+    AdminShopApplication:
+      type: object
+      additionalProperties: false
+      required: [id, applicantUserId, name, slug, description, status, submittedAt]
+      properties:
+        id: {type: string, format: uuid}
+        applicantUserId: {type: string, format: uuid}
+        name: {type: string}
+        slug: {type: string}
+        description: {type: string}
+        status: {type: string, enum: [pending, approved, rejected]}
+        submittedAt: {type: string, format: date-time}
+        decision:
+          type: object
+          additionalProperties: false
+          required: [value, reason, decidedAt]
+          properties:
+            value: {type: string, enum: [approve, reject]}
+            reason: {type: string}
+            decidedAt: {type: string, format: date-time}
+    ShopApplicationDecisionRequest:
+      type: object
+      additionalProperties: false
+      required: [decision, reason]
+      properties:
+        decision: {type: string, enum: [approve, reject]}
+        reason: {type: string, minLength: 1, maxLength: 500}
+    Shop:
+      type: object
+      additionalProperties: false
+      required: [id, name, slug, status, createdAt]
+      properties: {id: {type: string, format: uuid}, name: {type: string}, slug: {type: string}, status: {type: string, enum: [pending, active, suspended, closed]}, createdAt: {type: string, format: date-time}}
+    PublicShop:
+      type: object
+      additionalProperties: false
+      required: [id, name, fulfilmentOptions]
+      description: Collection point is present when collection is offered; delivery area summary is informational.
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        fulfilmentOptions:
+          type: array
+          uniqueItems: true
+          items: {type: string, enum: [collection, local_delivery]}
+        collectionPoint: {$ref: '#/components/schemas/CollectionPoint'}
+        deliveryAreaDescription:
+          type: string
+          description: Public summary only; the server validates each submitted delivery address.
+    CollectionPoint:
+      type: object
+      additionalProperties: false
+      required: [name, address, openingHours, instructions]
+      properties:
+        name: {type: string}
+        address: {$ref: '#/components/schemas/DeliveryAddress'}
+        openingHours:
+          type: array
+          items: {type: string}
+        instructions: {type: string}
+    DeliveryAddress:
+      type: object
+      additionalProperties: false
+      required: [addressLine1, locality, postalCode, countryCode]
+      properties:
+        addressLine1: {type: string, minLength: 1, maxLength: 160}
+        addressLine2: {type: string, maxLength: 160}
+        locality: {type: string, minLength: 1, maxLength: 100}
+        region: {type: string, maxLength: 100}
+        postalCode: {type: string, minLength: 1, maxLength: 20}
+        countryCode: {type: string, pattern: '^[A-Z]{2}$', description: ISO 3166-1 alpha-2 country code.}
+    Price:
+      type: string
+      description: Non-negative decimal amount with at most two fractional digits.
+      pattern: '^(0|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$'
+      examples: ['12.50']
+    OrderAmount:
+      type: string
+      description: Non-negative decimal amount with at most two fractional digits.
+      pattern: '^(0|[1-9][0-9]{0,15})(\.[0-9]{1,2})?$'
+    CreateListingRequest:
+      type: object
+      additionalProperties: false
+      required: [slug, title, description, unitPrice, currency]
+      properties:
+        slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 120}
+        title: {type: string, minLength: 1, maxLength: 140}
+        description: {type: string, maxLength: 5000}
+        unitPrice: {$ref: '#/components/schemas/Price'}
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+    UpdateListingRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 120}
+        title: {type: string, minLength: 1, maxLength: 140}
+        description: {type: string, maxLength: 5000}
+        unitPrice: {$ref: '#/components/schemas/Price'}
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+    Listing:
+      type: object
+      additionalProperties: false
+      required: [id, shopId, slug, title, description, unitPrice, currency, status, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        shopId: {type: string, format: uuid}
+        slug: {type: string}
+        title: {type: string}
+        description: {type: string}
+        unitPrice: {$ref: '#/components/schemas/Price'}
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+        status: {type: string, enum: [draft, published, paused, removed]}
+        availability:
+          type: string
+          description: Present when inventory exists; public clients never receive exact stock counts.
+          enum: [in_stock, out_of_stock]
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    PublicListing:
+      allOf:
+        - {$ref: '#/components/schemas/Listing'}
+        - type: object
+          required: [availability]
+          properties:
+            availability: {type: string, enum: [in_stock, out_of_stock]}
+    ListingPage:
+      type: object
+      additionalProperties: false
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/PublicListing'}
+        page: {$ref: '#/components/schemas/PageInfo'}
+    SellerListingPage:
+      type: object
+      additionalProperties: false
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/Listing'}
+        page: {$ref: '#/components/schemas/PageInfo'}
+    PageInfo:
+      type: object
+      additionalProperties: false
+      required: [pageSize]
+      properties: {pageSize: {type: integer}, nextCursor: {type: string, description: Opaque next-page token; absent when no page remains.}}
+    Inventory:
+      type: object
+      additionalProperties: false
+      required: [listingId, onHand, reserved, available, updatedAt]
+      properties: {listingId: {type: string, format: uuid}, onHand: {type: integer, minimum: 0}, reserved: {type: integer, minimum: 0}, available: {type: integer, minimum: 0}, updatedAt: {type: string, format: date-time}}
+    InventoryAdjustmentRequest:
+      type: object
+      additionalProperties: false
+      required: [delta, reason]
+      properties:
+        delta:
+          type: integer
+          minimum: -1000000
+          maximum: 1000000
+          not: {const: 0}
+          description: Non-zero change to on-hand stock; cannot reduce below reserved quantity.
+        reason: {type: string, minLength: 1, maxLength: 240}
+    CreateOrderRequest:
+      type: object
+      additionalProperties: false
+      required: [items, fulfilment]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: All listings must be from one shop; listing IDs must be unique.
+          items:
+            type: object
+            additionalProperties: false
+            required: [listingId, quantity]
+            properties:
+              listingId: {type: string, format: uuid}
+              quantity: {type: integer, minimum: 1, maximum: 99}
+        fulfilment:
+          description: The selected option and the details required to complete it.
+          oneOf:
+            - {$ref: '#/components/schemas/CollectionFulfilmentRequest'}
+            - {$ref: '#/components/schemas/LocalDeliveryFulfilmentRequest'}
+          discriminator:
+            propertyName: type
+            mapping:
+              collection: '#/components/schemas/CollectionFulfilmentRequest'
+              local_delivery: '#/components/schemas/LocalDeliveryFulfilmentRequest'
+    CollectionFulfilmentRequest:
+      type: object
+      additionalProperties: false
+      required: [type]
+      description: Collection needs no delivery address; the shop supplies its public pickup point.
+      properties:
+        type: {type: string, const: collection}
+    LocalDeliveryFulfilmentRequest:
+      type: object
+      additionalProperties: false
+      required: [type, recipientName, contactPhone, deliveryAddress]
+      description: The shop must support local delivery and the complete address must be in its service area.
+      properties:
+        type: {type: string, const: local_delivery}
+        recipientName: {type: string, minLength: 1, maxLength: 120}
+        contactPhone:
+          type: string
+          pattern: '^\+[1-9][0-9]{1,14}$'
+          description: Contact number in E.164 format.
+        deliveryAddress: {$ref: '#/components/schemas/DeliveryAddress'}
+        deliveryInstructions: {type: string, maxLength: 300}
+    CollectionOrderFulfilment:
+      type: object
+      additionalProperties: false
+      required: [type, collectionPoint]
+      properties:
+        type: {type: string, const: collection}
+        collectionPoint: {$ref: '#/components/schemas/CollectionPoint'}
+    LocalDeliveryOrderFulfilment:
+      type: object
+      additionalProperties: false
+      required: [type, recipientName, contactPhone, deliveryAddress]
+      properties:
+        type: {type: string, const: local_delivery}
+        recipientName: {type: string}
+        contactPhone: {type: string, pattern: '^\+[1-9][0-9]{1,14}$'}
+        deliveryAddress: {$ref: '#/components/schemas/DeliveryAddress'}
+        deliveryInstructions: {type: string}
+    Order:
+      type: object
+      additionalProperties: false
+      required: [id, publicReference, status, shop, items, currency, total, fulfilment, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        publicReference: {type: string}
+        status: {type: string, enum: [confirmed, fulfilling, fulfilled, cancelled]}
+        shop:
+          type: object
+          additionalProperties: false
+          required: [id, name]
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: string}
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [listingId, title, quantity, unitPrice, lineTotal]
+            properties:
+              listingId: {type: string, format: uuid}
+              title: {type: string, description: Listing title snapshot at order acceptance.}
+              quantity: {type: integer, minimum: 1}
+              unitPrice: {$ref: '#/components/schemas/Price'}
+              lineTotal: {$ref: '#/components/schemas/OrderAmount'}
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+        total: {$ref: '#/components/schemas/OrderAmount'}
+        fulfilment:
+          description: Collection pickup details or private local-delivery contact and address data. Visible only to the customer and authorized shop seller.
+          oneOf:
+            - {$ref: '#/components/schemas/CollectionOrderFulfilment'}
+            - {$ref: '#/components/schemas/LocalDeliveryOrderFulfilment'}
+          discriminator:
+            propertyName: type
+            mapping:
+              collection: '#/components/schemas/CollectionOrderFulfilment'
+              local_delivery: '#/components/schemas/LocalDeliveryOrderFulfilment'
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    NotificationStatus:
+      type: object
+      additionalProperties: false
+      required: [eventType, channel, status, updatedAt]
+      properties: {eventType: {type: string, enum: [order_submitted, order_fulfilled, order_cancelled]}, channel: {type: string, enum: [email, push]}, status: {type: string, enum: [queued, delivered, delayed, failed], description: Stable client states mapped from internal retry states.}, updatedAt: {type: string, format: date-time}}
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code]
+      properties:
+        type: {type: string, format: uri-reference}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        code: {type: string, description: Stable machine-readable error code.}
+        detail: {type: string}
+        instance: {type: string, format: uri-reference}
+        errors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [code, message]
+            properties: {code: {type: string}, message: {type: string}, pointer: {type: string, description: JSON Pointer to an invalid request value.}}
+  responses:
+    Problem:
+      description: Standardized application/problem+json error; never includes secrets or stack traces.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    Conflict:
+      description: Request conflicts with the current resource state.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: 'about:blank'
+            title: Conflict
+            status: 409
+            code: ORDER_STATE_CONFLICT
+            detail: The requested transition is not permitted from the current state.
+    FulfilmentValidation:
+      description: Order input is valid JSON but cannot be fulfilled as requested.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            multipleShops:
+              value: {type: 'about:blank', title: Unprocessable Content, status: 422, code: MULTIPLE_SHOPS}
+            fulfilmentUnavailable:
+              value: {type: 'about:blank', title: Unprocessable Content, status: 422, code: FULFILMENT_UNAVAILABLE}
+            deliveryAreaUnsupported:
+              value: {type: 'about:blank', title: Unprocessable Content, status: 422, code: DELIVERY_AREA_UNSUPPORTED}
+            invalidDeliveryAddress:
+              value: {type: 'about:blank', title: Unprocessable Content, status: 422, code: INVALID_DELIVERY_ADDRESS}
