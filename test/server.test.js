@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { afterEach, test } from "node:test";
+import { createApplication, createModuleServices } from "../src/server.js";
+
+const servers = new Set();
+
+async function startApplication(options) {
+  const server = createApplication(options);
+  servers.add(server);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+afterEach(async () => {
+  await Promise.all(
+    [...servers].map(
+      (server) =>
+        new Promise((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve())),
+        ),
+    ),
+  );
+  servers.clear();
+});
+
+test("health endpoints return deterministic status and request ID", async () => {
+  const baseUrl = await startApplication();
+  const response = await fetch(`${baseUrl}/health/live`);
+
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("x-request-id"), /^[0-9a-f-]{36}$/);
+  assert.deepEqual(await response.json(), { status: "live" });
+});
+
+test("known module routes delegate to their public service boundary", async () => {
+  const modules = createModuleServices();
+  const baseUrl = await startApplication({ modules });
+  const response = await fetch(`${baseUrl}/v1/orders`, { method: "POST" });
+
+  assert.equal(response.status, 501);
+  assert.deepEqual(await response.json(), {
+    error: {
+      code: "FEATURE_NOT_IMPLEMENTED",
+      module: "orders",
+      operation: "submitOrder",
+    },
+  });
+});
+
+test("unknown paths and unsupported methods return a stable 404", async () => {
+  const baseUrl = await startApplication();
+
+  for (const [path, method] of [["/missing", "GET"], ["/v1/orders", "GET"]]) {
+    const response = await fetch(`${baseUrl}${path}`, { method });
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), {
+      error: { code: "NOT_FOUND", message: "Route not found." },
+    });
+  }
+});
+
+test("unexpected errors return a safe response and log only correlation data", async () => {
+  const events = [];
+  const modules = {
+    ...createModuleServices(),
+    orders: {
+      submitOrder: () => {
+        throw new Error("database password must not escape");
+      },
+    },
+  };
+  const baseUrl = await startApplication({
+    modules,
+    logger: { error: (event) => events.push(event) },
+  });
+  const response = await fetch(`${baseUrl}/v1/orders`, { method: "POST" });
+  const body = await response.text();
+
+  assert.equal(response.status, 500);
+  assert.equal(body.includes("database password"), false);
+  assert.deepEqual(JSON.parse(body), {
+    error: { code: "INTERNAL_ERROR", message: "An unexpected error occurred." },
+  });
+  assert.deepEqual(events, [
+    { event: "http.unhandled_error", requestId: response.headers.get("x-request-id") },
+  ]);
+});
