@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { test } from "node:test";
 import { applyMigrations, getMigrationStatus } from "../scripts/database.js";
+import { seedLocalMarketplace } from "../scripts/seed.js";
 
 const { Pool } = pg;
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -47,6 +48,67 @@ test(
 
       await client.query("BEGIN");
       transactionStarted = true;
+      await seedLocalMarketplace(client);
+      const expectedSeedCounts = {
+        users: 4,
+        userRoles: 4,
+        shops: 2,
+        listings: 5,
+        inventory: 5,
+        orders: 2,
+        orderItems: 2,
+        idempotency: 2,
+        outbox: 2,
+        notifications: 3,
+      };
+      const countQuery = `
+        SELECT
+          (SELECT count(*)::int FROM users) AS users,
+          (SELECT count(*)::int FROM user_roles) AS "userRoles",
+          (SELECT count(*)::int FROM shops) AS shops,
+          (SELECT count(*)::int FROM listings) AS listings,
+          (SELECT count(*)::int FROM inventory) AS inventory,
+          (SELECT count(*)::int FROM orders) AS orders,
+          (SELECT count(*)::int FROM order_items) AS "orderItems",
+          (SELECT count(*)::int FROM order_idempotency) AS idempotency,
+          (SELECT count(*)::int FROM outbox_events) AS outbox,
+          (SELECT count(*)::int FROM notification_deliveries) AS notifications
+      `;
+      const firstSeedCounts = (await client.query(countQuery)).rows[0];
+      assert.deepEqual(firstSeedCounts, expectedSeedCounts);
+      const emptyAvailability = await client.query(`
+        SELECT listings.title
+        FROM listings JOIN inventory ON inventory.listing_id = listings.id
+        WHERE inventory.on_hand_qty - inventory.reserved_qty = 0
+      `);
+      assert.deepEqual(emptyAvailability.rows, [{ title: "Wildflower honey" }]);
+      const sellerCount = await client.query(
+        "SELECT count(DISTINCT seller_user_id)::int AS count FROM listings",
+      );
+      assert.equal(sellerCount.rows[0].count, 2);
+      const sampleStatuses = await client.query(`
+        SELECT
+          (SELECT array_agg(DISTINCT status ORDER BY status) FROM orders) AS orders,
+          (SELECT array_agg(DISTINCT outcome_state ORDER BY outcome_state)
+             FROM order_idempotency) AS idempotency,
+          (SELECT array_agg(DISTINCT status ORDER BY status)
+             FROM notification_deliveries) AS notifications
+      `);
+      assert.deepEqual(sampleStatuses.rows[0], {
+        orders: ["confirmed", "fulfilling"],
+        idempotency: ["completed", "rejected"],
+        notifications: ["delivered", "queued", "retryable"],
+      });
+      await client.query(
+        "UPDATE inventory SET on_hand_qty = 99 WHERE listing_id = '30000000-0000-4000-8000-000000000001'",
+      );
+      await seedLocalMarketplace(client);
+      assert.deepEqual((await client.query(countQuery)).rows[0], firstSeedCounts);
+      const restoredStock = await client.query(
+        "SELECT on_hand_qty, reserved_qty FROM inventory WHERE listing_id = '30000000-0000-4000-8000-000000000001'",
+      );
+      assert.deepEqual(restoredStock.rows, [{ on_hand_qty: 12, reserved_qty: 2 }]);
+
       const userA = randomUUID();
       const userB = randomUUID();
       const shopA = randomUUID();

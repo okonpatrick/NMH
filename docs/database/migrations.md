@@ -6,8 +6,9 @@ The application uses PostgreSQL through the `pg` driver. `src/config.js` is the 
 
 1. Install PostgreSQL and its command-line tools. Create a local database with `createdb nmh_dev`.
 2. Copy `.env.example` to the ignored `.env`, then set `APP_ENV=development` and `DATABASE_URL` to the local `nmh_dev` database. Keep credentials in `.env` or a secret manager, never in the example file.
-3. Run `npm run db:migrate` to apply pending migrations and `npm run db:status` to inspect applied/pending versions.
-4. Run `npm start`; it exits with an actionable diagnostic if PostgreSQL cannot be reached.
+3. Run `npm run db:migrate` to apply pending migrations.
+4. Run `npm run db:seed` to add or restore the local sample marketplace records.
+5. Run `npm run db:status` to inspect applied/pending migration versions, then `npm start`. Startup exits with an actionable diagnostic if PostgreSQL cannot be reached.
 
 To clear and recreate the schema in the local development database, run:
 
@@ -18,6 +19,14 @@ npm run db:reset -- --confirm-reset
 The reset command refuses unless `APP_ENV=development`, the database name is exactly `nmh_dev`, the host is loopback (`localhost`, `127.0.0.1`, or `::1`), the URL has no connection overrides, and the explicit confirmation flag is present. It drops and recreates only that database's `public` schema, then reapplies the migration chain. Never point it at shared or production data.
 
 The migration runner serializes concurrent runs with a PostgreSQL advisory lock. Each migration and its tracking row are committed in one transaction. `schema_migrations` stores version, filename, and SHA-256 checksum; applied migrations are immutable. Add a new zero-padded migration file for later schema changes rather than editing a shared/applied migration.
+
+## Local sample data
+
+`npm run db:seed` is a local-only, deterministic upsert—not a database reset. It requires `APP_ENV=development` to be explicitly set and a loopback `DATABASE_URL` to the `nmh_dev` database, with no URL overrides. Re-running restores the seed-owned rows to their sample values without deleting unrelated local records. Run it after migrations; it does not run during application startup.
+
+[`local_development.sql`](../../db/seeds/local_development.sql) creates four fictional `.test` users (customer, two sellers, and administrator), two separately owned shops, five listings and inventory balances, two sample order states, scoped idempotency outcomes, outbox records, and queued, delivered, and retryable notification deliveries. There are no passwords or real contact addresses. The retryable notification contains a simulated provider-timeout reason; no provider is contacted. The schema and samples do not represent payment processing.
+
+Use the two seller identities and their separate shops/listings to verify that seller access checks scope records by authenticated owner. The out-of-stock listing and rejected idempotency outcome support later stock-conflict and replay tests. Check a successful seed by querying `shops`, `listings`, `inventory`, `orders`, and `notification_deliveries`; the PostgreSQL integration test applies the seed twice and asserts row counts and baseline stock stay stable.
 
 ## Baseline and constraints
 

@@ -9,6 +9,7 @@ Copy-Item .env.example .env
 # Edit .env and set DATABASE_URL to the local nmh_dev database.
 createdb nmh_dev
 npm run db:migrate
+npm run db:seed
 npm run db:status
 npm start
 npm test

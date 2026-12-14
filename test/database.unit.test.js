@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPostgresDatabase } from "../src/database/postgres.js";
-import { assertSafeDevelopmentReset } from "../scripts/database.js";
+import {
+  assertSafeDevelopmentReset,
+  assertSafeDevelopmentTarget,
+} from "../scripts/database.js";
 
 test("database connection failures are actionable without exposing the URL", async () => {
   const databaseUrl =
@@ -27,13 +30,27 @@ test("development reset is limited to confirmed local nmh_dev targets", () => {
     appEnvironment: "development",
     databaseUrl: "postgresql://local-user:local-password@localhost:5432/nmh_dev",
   };
-  assert.doesNotThrow(() => assertSafeDevelopmentReset(config, true));
-  assert.throws(() => assertSafeDevelopmentReset(config, false), /--confirm-reset/);
+  assert.doesNotThrow(() => assertSafeDevelopmentTarget(config, "development"));
+  assert.doesNotThrow(() => assertSafeDevelopmentReset(config, true, "development"));
+  assert.throws(() => assertSafeDevelopmentTarget(config, ""), /set explicitly/);
+  assert.throws(
+    () =>
+      assertSafeDevelopmentTarget(
+        { ...config, appEnvironment: "production" },
+        "production",
+      ),
+    /APP_ENV=development/,
+  );
+  assert.throws(
+    () => assertSafeDevelopmentReset(config, false, "development"),
+    /--confirm-reset/,
+  );
   assert.throws(
     () =>
       assertSafeDevelopmentReset(
         { ...config, databaseUrl: "postgresql://user:pass@db.example/nmh_dev" },
         true,
+        "development",
       ),
     /local nmh_dev database/,
   );
@@ -42,6 +59,7 @@ test("development reset is limited to confirmed local nmh_dev targets", () => {
       assertSafeDevelopmentReset(
         { ...config, databaseUrl: "postgresql://user:pass@localhost/nmh_prod" },
         true,
+        "development",
       ),
     /local nmh_dev database/,
   );
@@ -53,6 +71,7 @@ test("development reset is limited to confirmed local nmh_dev targets", () => {
           databaseUrl: "postgresql://user:pass@localhost/nmh_dev?host=db.example",
         },
         true,
+        "development",
       ),
     /connection overrides/,
   );
@@ -60,6 +79,7 @@ test("development reset is limited to confirmed local nmh_dev targets", () => {
     assertSafeDevelopmentReset(
       { ...config, databaseUrl: "postgresql://user:pass@[::1]/nmh_dev" },
       true,
+      "development",
     ),
   );
 });

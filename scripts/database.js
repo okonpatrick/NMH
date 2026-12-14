@@ -149,12 +149,12 @@ export async function getMigrationStatus(client) {
   });
 }
 
-export function assertSafeDevelopmentReset(config, confirmed) {
-  if (!confirmed) {
-    throw new Error("Reset refused. Re-run with --confirm-reset to confirm local data deletion.");
-  }
-  if (config.appEnvironment !== "development") {
-    throw new Error("Reset refused. APP_ENV must be development.");
+export function assertSafeDevelopmentTarget(
+  config,
+  environmentSetting = process.env.APP_ENV,
+) {
+  if (config.appEnvironment !== "development" || environmentSetting !== "development") {
+    throw new Error("This local-only command requires APP_ENV=development to be set explicitly.");
   }
   const url = new URL(config.databaseUrl);
   const databaseName = decodeURIComponent(url.pathname.slice(1));
@@ -162,9 +162,20 @@ export function assertSafeDevelopmentReset(config, confirmed) {
   const isLoopback = ["localhost", "127.0.0.1", "::1"].includes(hostname);
   if (!isLoopback || databaseName !== "nmh_dev" || url.search || url.hash) {
     throw new Error(
-      "Reset refused. DATABASE_URL must target the local nmh_dev database without connection overrides.",
+      "Local-only command refused. DATABASE_URL must target the local nmh_dev database without connection overrides.",
     );
   }
+}
+
+export function assertSafeDevelopmentReset(
+  config,
+  confirmed,
+  environmentSetting = process.env.APP_ENV,
+) {
+  if (!confirmed) {
+    throw new Error("Reset refused. Re-run with --confirm-reset to confirm local data deletion.");
+  }
+  assertSafeDevelopmentTarget(config, environmentSetting);
 }
 
 export async function resetLocalDevelopmentSchema(client) {
