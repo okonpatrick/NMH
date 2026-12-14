@@ -43,7 +43,7 @@ test(
       await applyMigrations(client);
       assert.deepEqual(
         (await getMigrationStatus(client)).map(({ version, status }) => [version, status]),
-        [["001", "applied"], ["002", "applied"]],
+        [["001", "applied"], ["002", "applied"], ["003", "applied"]],
       );
 
       await client.query("BEGIN");
@@ -220,7 +220,7 @@ test(
         [listingA, shopA, listingB, shopB],
       );
 
-      await assertConstraintViolation(client, "listings_shop_id_fkey", () =>
+      await assertConstraintViolation(client, "listings_shop_fk", () =>
         client.query(
           `INSERT INTO listings
            (id, shop_id, slug, title, unit_price, currency)
