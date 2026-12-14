@@ -2,6 +2,8 @@
 
 The HTTP service writes one JSON record per log event to stdout/stderr. Every record produced by the service logger contains `timestamp` (UTC ISO-8601), `level` (`info`, `warn`, or `error`), and `service` (`neighbourhood-market-hub`), followed by an event-specific `event` and approved fields. The logger allowlists event fields; arbitrary properties are discarded.
 
+`LOG_LEVEL` is a minimum severity for ordinary events. The required `http.server_started` and `http.request_completed` events are always emitted at their assigned severity, even when it is below that threshold; choosing `warn` or `error` therefore does not hide startup confirmation or completed-request records.
+
 ## Request correlation
 
 `X-Request-ID` accepts a UUID in the standard 8-4-4-4-12 hexadecimal form. Valid inbound IDs are normalized to lowercase. Missing or invalid values are replaced with a generated UUID. The active value is returned in `X-Request-ID` on HTTP responses and is logged as `request_id`; treat it only as a correlation token, never as identity or authorization.

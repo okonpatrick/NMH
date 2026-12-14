@@ -194,6 +194,81 @@ test("server startup checks database connectivity before listening", async () =>
   assert.equal(events[0].level, "info");
 });
 
+test("default logger preserves startup and completion events at every configured level", async () => {
+  for (const logLevel of ["debug", "info", "warn", "error"]) {
+    const records = [];
+    const originalLog = console.log;
+    const originalError = console.error;
+    const capture = (line) => records.push(JSON.parse(line));
+    console.log = capture;
+    console.error = capture;
+
+    let server;
+    try {
+      server = await startServer({
+        config: loadConfig({ APP_ENV: "test", LOG_LEVEL: logLevel, PORT: "0" }),
+        database: {
+          checkConnection: async () => {},
+          close: async () => {},
+        },
+      });
+      servers.add(server);
+
+      const baseUrl = `http://127.0.0.1:${server.address().port}`;
+      const responses = [];
+      for (const [path, method] of [
+        ["/health/live", "GET"],
+        ["/missing", "GET"],
+        ["/v1/orders", "POST"],
+      ]) {
+        const response = await fetch(`${baseUrl}${path}`, { method });
+        await response.text();
+        responses.push(response);
+      }
+
+      const startup = records.filter((record) => record.event === "http.server_started");
+      assert.equal(startup.length, 1, `startup record missing at LOG_LEVEL=${logLevel}`);
+      assert.equal(startup[0].level, "info");
+      assert.equal(startup[0].service, "neighbourhood-market-hub");
+      assert.equal(startup[0].environment, "test");
+      assert.equal(typeof startup[0].port, "number");
+
+      const completions = records.filter(
+        (record) => record.event === "http.request_completed",
+      );
+      assert.equal(completions.length, responses.length);
+      for (const [index, response] of responses.entries()) {
+        const completion = completions.find(
+          (record) => record.request_id === response.headers.get("x-request-id"),
+        );
+        assert.ok(completion, `completion record missing at LOG_LEVEL=${logLevel}`);
+        assert.equal(completion.status_code, response.status);
+        assert.equal(response.status, [200, 404, 501][index]);
+        assert.equal(completion.event, "http.request_completed");
+        assert.equal(completion.service, "neighbourhood-market-hub");
+        assert.equal(completion.request_id, response.headers.get("x-request-id"));
+        assert.equal(
+          completion.level,
+          response.status >= 500 ? "error" : response.status >= 400 ? "warn" : "info",
+        );
+        assert.equal(completion.http_method, index === 2 ? "POST" : "GET");
+        assert.equal(completion.route, ["/health/live", "unmatched", "/v1/orders"][index]);
+        assert.equal(Number.isFinite(completion.duration_ms), true);
+        assert.ok(completion.duration_ms >= 0);
+      }
+    } finally {
+      console.log = originalLog;
+      console.error = originalError;
+      if (server) {
+        servers.delete(server);
+        await new Promise((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve())),
+        );
+      }
+    }
+  }
+});
+
 test("startup logs configuration and database failures as safe structured records", () => {
   const configFailure = runStartup({ APP_ENV: "production" });
   assert.equal(configFailure.status, 1);

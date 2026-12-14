@@ -33,6 +33,7 @@ function sendJson(response, statusCode, body, requestId) {
 }
 
 const LOG_LEVEL_PRIORITY = { debug: 10, info: 20, warn: 30, error: 40 };
+const REQUIRED_LOG_EVENTS = new Set(["http.server_started", "http.request_completed"]);
 const SERVICE_NAME = "neighbourhood-market-hub";
 const SAFE_LOG_FIELDS = new Set([
   "event",
@@ -58,7 +59,10 @@ const REQUEST_ID_PATTERN =
 
 export function createLogger(level) {
   function write(severity, event) {
-    if (LOG_LEVEL_PRIORITY[severity] < LOG_LEVEL_PRIORITY[level]) {
+    if (
+      !REQUIRED_LOG_EVENTS.has(event.event) &&
+      LOG_LEVEL_PRIORITY[severity] < LOG_LEVEL_PRIORITY[level]
+    ) {
       return;
     }
     const output = severity === "error" ? console.error : console.log;
