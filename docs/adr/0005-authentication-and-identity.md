@@ -1,6 +1,6 @@
 # ADR 0005: Authenticate requests with external OpenID Connect
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0007](0007-local-identity-api.md)
 - **Date:** 2026-12-14
 - **Review date:** 2027-06-14
 

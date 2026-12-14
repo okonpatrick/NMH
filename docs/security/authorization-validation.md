@@ -1,12 +1,12 @@
 # Authorization and validation matrix
 
-The identity, authentication, and authorization decisions are recorded in [ADR 0005](../adr/0005-authentication-and-identity.md) and [ADR 0006](../adr/0006-authorization-and-ownership.md). This document expands those decisions into the proposed `/v1` request and validation policy; protected routes must not be enabled until the authentication and ownership checks are implemented.
+The identity, authentication, and authorization decisions are recorded in [ADR 0007](../adr/0007-local-identity-api.md), [ADR 0005](../adr/0005-authentication-and-identity.md) (superseded), and [ADR 0006](../adr/0006-authorization-and-ownership.md). This document expands those decisions into the proposed `/v1` request and validation policy; protected routes must not be enabled until the token verification and ownership checks are implemented.
 
 This is the implementation policy for the `/v1` contract in [the API specification](../api/openapi.yaml), consistent with the [modular domain boundaries](../../MARKETPLACE-DOMAIN.md) and [relational model](../data-model.md). Apply the rules on every request, not just when rendering the client UI. A valid login proves actor identity; it does not prove access to a particular shop, listing, inventory record, order, or notification.
 
 ## Authorization decision sequence
 
-1. For protected routes, validate the external OpenID Connect access token (signature, issuer, audience, expiry) and derive an immutable actor ID and granted roles. Never accept actor IDs or roles supplied in the request body, query, or headers other than the verified bearer token.
+1. For protected routes, validate the locally issued HS256 access token (signature, expected issuer and audience, expiry) using the configured signing secret, then resolve the token subject to an active user and current roles through Identity. Derive an immutable actor context. Never accept actor IDs or roles supplied in the request body, query, or headers other than the verified bearer token.
 2. Deny suspended/closed accounts and roles that are not allowed for the action. Administrator access is a separate, explicitly granted role; seller/customer roles do not imply administrator access.
 3. Load the target resource through its owning module and check the actor-to-resource relationship there before mutation or returning private data. For nested paths, verify every supplied parent ID matches the actual child relationship.
 4. Only then validate domain state and execute the operation. Recheck mutable state (shop status, order status, stock) within the same transaction or conditional write that commits the change.
@@ -69,8 +69,8 @@ Reject malformed JSON/encoding with `400 INVALID_REQUEST`; reject a validly pars
 
 ## Credential, configuration, privacy, and abuse controls
 
-- **Environment configuration:** load issuer, audience, API origins, database connection, and rate-limit settings from deployment environment or a secret manager. Commit only non-secret examples/placeholders; `.env*` is ignored apart from approved example templates. Fail startup if required configuration is absent or invalid; never log secret values.
-- **Credential handling:** authentication remains with the external OIDC provider. Validate bearer tokens cryptographically and never accept tokens in query strings or URLs. Do not log, persist, or echo access/refresh tokens, passwords, payment credentials, or authorization headers. Payment credentials/capture remain out of scope.
+- **Environment configuration:** load `AUTH_TOKEN_SECRET`, database connection, and rate-limit settings from deployment environment or a secret manager. The signing secret must contain at least 32 bytes. Commit only non-secret examples/placeholders; `.env*` is ignored apart from approved example templates. Fail startup if required configuration is absent or invalid; never log secret values.
+- **Credential handling:** Identity stores only per-user scrypt-derived password hashes; public registration grants only the customer role. Sign-in issues a 15-minute HS256 access token and no refresh token. Validate bearer tokens cryptographically on protected routes and never accept tokens in query strings or URLs. Do not log, persist, or echo access tokens, password hashes, passwords, signing keys, payment credentials, or authorization headers. Unknown and suspended accounts share the same sign-in failure response as incorrect passwords. Payment credentials/capture remain out of scope.
 - **Log redaction:** use an allowlist of structured fields. Redact `Authorization`, cookies, tokens, idempotency keys, recipient phone, delivery address/instructions, email, and full request/response bodies. Log actor/resource IDs only where operationally needed, with access control and retention limits. Return opaque correlation IDs and stable problem codes, not SQL, stack traces, token claims, or provider errors.
 - **Request size:** enforce the 64 KiB body limit at the HTTP edge and application parser; reject excess with `413 CONTENT_TOO_LARGE` using the standard problem body. Limit header length and JSON nesting; reject unsupported content encoding unless explicitly enabled.
 - **Rate limits:** apply shared per-IP limits to anonymous catalogue reads and stricter per-actor limits to authentication-adjacent and write routes; enforce concurrency/attempt limits for order submission and inventory adjustments. Begin with configurable token buckets: anonymous reads 60 requests/minute/IP, authenticated reads 120/minute/actor, and mutations 30/minute/actor, with stricter limits for repeated failed attempts. Return `429 RATE_LIMITED` with `Retry-After`; do not rely on an in-memory per-process counter once multiple instances run. Tune using observed traffic and protect the backing store from distributed abuse.
@@ -81,7 +81,7 @@ Reject malformed JSON/encoding with `400 INVALID_REQUEST`; reject a validly pars
 | HTTP status | Stable code | Use |
 | --- | --- | --- |
 | `400` | `INVALID_REQUEST` | Malformed JSON, invalid identifier syntax, unsupported content type, or missing required header. |
-| `401` | `UNAUTHENTICATED` | Missing, invalid, expired, wrong-issuer, or wrong-audience token. |
+| `401` | `UNAUTHENTICATED` | Missing, invalid, expired, wrong-issuer, or wrong-audience token on a protected route; sign-in uses the separate stable `INVALID_CREDENTIALS` response. |
 | `403` | `FORBIDDEN` | Authenticated actor lacks the required role for this action. |
 | `404` | `NOT_FOUND` | Resource absent or intentionally hidden because it is outside actor scope. |
 | `409` | Domain code | Idempotency key reused, stock race, uniqueness conflict, or state transition conflict. |

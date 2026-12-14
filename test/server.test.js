@@ -20,6 +20,7 @@ function runStartup(environment) {
   for (const key of [
     "APP_ENV",
     "DATABASE_URL",
+    "AUTH_TOKEN_SECRET",
     "HOST",
     "PORT",
     "LOG_LEVEL",
@@ -383,6 +384,7 @@ test("startup logs configuration and database failures as safe structured record
 
   const databaseFailure = runStartup({
     APP_ENV: "development",
+    AUTH_TOKEN_SECRET: "test-only-signing-secret-with-32-bytes",
     DATABASE_URL:
       "postgresql://sensitive-user:sensitive-password@127.0.0.1:1/nmh_dev",
   });

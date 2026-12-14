@@ -43,7 +43,7 @@ test(
       await applyMigrations(client);
       assert.deepEqual(
         (await getMigrationStatus(client)).map(({ version, status }) => [version, status]),
-        [["001", "applied"], ["002", "applied"], ["003", "applied"]],
+        [["001", "applied"], ["002", "applied"], ["003", "applied"], ["004", "applied"]],
       );
 
       await client.query("BEGIN");
@@ -150,6 +150,25 @@ test(
           "INSERT INTO users (id, email, display_name) VALUES ($1, 'SELLER-A@example.test', 'Duplicate')",
           [randomUUID()],
         ),
+      );
+      await assertConstraintViolation(client, "user_credentials_user_fk", () =>
+        client.query(
+          "INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)",
+          [randomUUID(), `scrypt$32768$8$1$${Buffer.alloc(16).toString("base64url")}$${Buffer.alloc(64).toString("base64url")}`],
+        ),
+      );
+      await assertConstraintViolation(client, "user_credentials_scrypt_format", () =>
+        client.query(
+          "INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, 'plaintext')",
+          [userA],
+        ),
+      );
+      await client.query(
+        "INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)",
+        [
+          userA,
+          `scrypt$32768$8$1$${Buffer.alloc(16).toString("base64url")}$${Buffer.alloc(64).toString("base64url")}`,
+        ],
       );
       await client.query(
         `INSERT INTO shops (id, owner_user_id, slug, name, status) VALUES

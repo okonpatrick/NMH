@@ -67,12 +67,27 @@ function readDatabaseUrl(env, appEnvironment) {
   return value;
 }
 
+function readAuthTokenSecret(env, appEnvironment) {
+  const value = env.AUTH_TOKEN_SECRET;
+  if (appEnvironment === "test" && value === undefined) {
+    return null;
+  }
+  if (value === undefined || value.length === 0) {
+    invalid("AUTH_TOKEN_SECRET", "is required");
+  }
+  if (Buffer.byteLength(value, "utf8") < 32) {
+    invalid("AUTH_TOKEN_SECRET", "must contain at least 32 bytes");
+  }
+  return value;
+}
+
 /**
  * @typedef {object} AppConfig
  * @property {"development" | "test" | "staging" | "production"} appEnvironment
  * @property {string} host
  * @property {number} port
  * @property {string | null} databaseUrl
+ * @property {string | null} authTokenSecret
  * @property {"debug" | "info" | "warn" | "error"} logLevel
  * @property {number} maxRequestBodyBytes
  */
@@ -96,6 +111,7 @@ export function loadConfig(env = process.env) {
     host: readHost(env),
     port: readInteger(env, "PORT", 3000, 0, 65535),
     databaseUrl: readDatabaseUrl(env, appEnvironment),
+    authTokenSecret: readAuthTokenSecret(env, appEnvironment),
     logLevel: readEnum(env, "LOG_LEVEL", "info", LOG_LEVELS),
     maxRequestBodyBytes: readInteger(
       env,

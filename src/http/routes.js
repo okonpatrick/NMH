@@ -1,17 +1,25 @@
-function route(method, pattern, service, operation) {
+function route(method, pattern, service, operation, { requiresJsonBody = false } = {}) {
   return {
     method,
     pattern,
+    operation,
+    requiresJsonBody,
     template: pattern.source
       .replace(/^\^|\$$/g, "")
       .replaceAll("\\/", "/")
       .replaceAll("[^/]+", "{id}"),
-    invoke: () => service[operation](),
+    invoke: (context) => service[operation](context),
   };
 }
 
 export function registerRoutes(modules) {
   return [
+    route("POST", /^\/v1\/identity\/register$/, modules.identity, "register", {
+      requiresJsonBody: true,
+    }),
+    route("POST", /^\/v1\/identity\/sign-in$/, modules.identity, "signIn", {
+      requiresJsonBody: true,
+    }),
     route("GET", /^\/v1\/me$/, modules.identity, "getCurrentUser"),
     route("POST", /^\/v1\/seller\/shop-applications$/, modules.shops, "applyForShop"),
     route("GET", /^\/v1\/seller\/shops$/, modules.shops, "listMyShops"),

@@ -20,12 +20,14 @@ Every completed response emits `http.request_completed` with `request_id`, `http
 | `database.readiness_recovered` | `info` | `request_id`, `dependency`, `outcome` |
 | `http.unhandled_error` | `error` | `request_id`, sanitized `error_code` |
 | `http.request_completed` | status-based | `request_id`, `http_method`, route template, `status_code`, `duration_ms` |
+| `identity.registration_failed`, `identity.sign_in_failed` | `warn` | `request_id`, `outcome`, safe `failure_category` |
+| `identity.request_failed` | `error` | `request_id`, `outcome`, safe `failure_category`, sanitized dependency `error_code` when available |
 
 The allowlist also reserves `outcome`, `dependency`, `order_reference`, `stock_conflict_id`, and `notification_work_id` for future events. Only add bounded, business-safe identifiers after reviewing their source and privacy implications. Do not log full order IDs when a public reference suffices.
 
 ## Redaction policy
 
-Never log passwords, `DATABASE_URL`, tokens, authorization/cookie headers, raw exception messages or stacks, SQL text/parameters, request/response bodies, idempotency keys, email/phone/address data, or order-line details. Use sanitized error codes and stable event names instead of exception text. Client correlation IDs are accepted only in the UUID format and must not be used to carry other data. Keep log access and retention appropriate to operational metadata.
+Never log passwords, password hashes, `AUTH_TOKEN_SECRET`, issued tokens, `DATABASE_URL`, authorization/cookie headers, raw exception messages or stacks, SQL text/parameters, request/response bodies, idempotency keys, email/phone/address data, or order-line details. Identity failure categories are bounded values (for example `validation`, `invalid_credentials`, `account_unavailable`, or `dependency_failure`); they never include submitted values. Use sanitized error codes and stable event names instead of exception text. Client correlation IDs are accepted only in the UUID format and must not be used to carry other data. Keep log access and retention appropriate to operational metadata.
 
 ## Verification
 

@@ -5,7 +5,7 @@ The application uses PostgreSQL through the `pg` driver. `src/config.js` is the 
 ## Local development
 
 1. Install PostgreSQL and its command-line tools. Create a local database with `createdb nmh_dev`.
-2. Copy `.env.example` to the ignored `.env`, then set `APP_ENV=development` and `DATABASE_URL` to the local `nmh_dev` database. Keep credentials in `.env` or a secret manager, never in the example file.
+2. Copy `.env.example` to the ignored `.env`, then set `APP_ENV=development`, `DATABASE_URL` to the local `nmh_dev` database, and `AUTH_TOKEN_SECRET` to a locally generated secret of at least 32 bytes. Keep credentials in `.env` or a secret manager, never in the example file.
 3. Run `npm run db:migrate` to apply pending migrations.
 4. Run `npm run db:seed` to add or restore the local sample marketplace records.
 5. Run `npm run db:status` to inspect applied/pending migration versions, then `npm start`. Startup exits with an actionable diagnostic if PostgreSQL cannot be reached.
@@ -32,7 +32,7 @@ Use the two seller identities and their separate shops/listings to verify that s
 
 [`001_initial_schema.sql`](../../db/migrations/001_initial_schema.sql) creates users, role assignments, shops, listings, inventory, orders and item snapshots, order state history, idempotency results, outbox events, and notification delivery records. [`002_shop_memberships.sql`](../../db/migrations/002_shop_memberships.sql) restricts role codes to the supported set, creates unique seller/shop membership records, enforces a matching owner membership for each shop, and removes the duplicated seller ID from listings so ownership is resolved through Shops. [`003_listings_shop_fk.sql`](../../db/migrations/003_listings_shop_fk.sql) preserves referential integrity by requiring every listing's shop to exist. The migrations also enforce valid states, positive order quantities, non-negative stock, reserved stock not exceeding on-hand stock, unique order references, and scoped idempotency.
 
-The constraints are a second line of defence, not a replacement for authorization or domain validation. In particular, foreign keys cannot establish that the current request is authorized to act as a seller or customer.
+[`004_user_credentials.sql`](../../db/migrations/004_user_credentials.sql) stores password-derived scrypt hashes separately from public user profile data, with a user foreign key and an accepted-format constraint. The raw password is never persisted. The constraints are a second line of defence, not a replacement for authorization or domain validation. In particular, foreign keys cannot establish that the current request is authorized to act as a seller or customer.
 
 ## Index access patterns
 
