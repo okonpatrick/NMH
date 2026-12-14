@@ -40,6 +40,55 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ShopApplication'}
         default: {$ref: '#/components/responses/Problem'}
+
+  /v1/admin/shop-applications/{applicationId}:
+    get:
+      tags: [Shops]
+      operationId: reviewShopApplication
+      summary: Review a seller shop application
+      description: Requires a verified administrator role. Read-only; records the reviewer and review time. Applicants must use their own seller application resource.
+      parameters:
+        - {$ref: '#/components/parameters/ApplicationId'}
+      responses:
+        '200':
+          description: Application details for administrator review.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminShopApplication'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/admin/shop-applications/{applicationId}/decision:
+    parameters:
+      - {$ref: '#/components/parameters/ApplicationId'}
+    post:
+      tags: [Shops]
+      operationId: decideShopApplication
+      summary: Approve or reject a pending seller application
+      description: Requires a verified administrator role. Requires a non-empty reason. Approve provisions a shop for the verified applicant and grants seller role; reject preserves the application without provisioning. The decision, provisioning, role grant, and audit outcome are atomic and retry-safe. An application can only be decided while pending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopApplicationDecisionRequest'}
+            examples:
+              approve:
+                value: {decision: approve, reason: Seller identity and shop details verified.}
+              reject:
+                value: {decision: reject, reason: Submitted shop details could not be verified.}
+      responses:
+        '200':
+          description: Application decision recorded; repeated identical decisions return the recorded result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminShopApplication'}
+        '409':
+          description: Application is no longer pending or has a conflicting recorded decision.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Conflict, status: 409, code: APPLICATION_ALREADY_DECIDED}
+        default: {$ref: '#/components/responses/Problem'}
+
   /v1/seller/shops:
     get:
       tags: [Shops]
@@ -457,6 +506,11 @@ components:
       in: path
       required: true
       schema: {type: string, format: uuid}
+    ApplicationId:
+      name: applicationId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
     OrderId:
       name: orderId
       in: path
@@ -494,6 +548,33 @@ components:
       additionalProperties: false
       required: [id, name, slug, status, submittedAt]
       properties: {id: {type: string, format: uuid}, name: {type: string}, slug: {type: string}, status: {type: string, enum: [pending, approved, rejected]}, submittedAt: {type: string, format: date-time}}
+    AdminShopApplication:
+      type: object
+      additionalProperties: false
+      required: [id, applicantUserId, name, slug, description, status, submittedAt]
+      properties:
+        id: {type: string, format: uuid}
+        applicantUserId: {type: string, format: uuid}
+        name: {type: string}
+        slug: {type: string}
+        description: {type: string}
+        status: {type: string, enum: [pending, approved, rejected]}
+        submittedAt: {type: string, format: date-time}
+        decision:
+          type: object
+          additionalProperties: false
+          required: [value, reason, decidedAt]
+          properties:
+            value: {type: string, enum: [approve, reject]}
+            reason: {type: string}
+            decidedAt: {type: string, format: date-time}
+    ShopApplicationDecisionRequest:
+      type: object
+      additionalProperties: false
+      required: [decision, reason]
+      properties:
+        decision: {type: string, enum: [approve, reject]}
+        reason: {type: string, minLength: 1, maxLength: 500}
     Shop:
       type: object
       additionalProperties: false
