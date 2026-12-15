@@ -95,6 +95,11 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CurrentUser'}
+        '401':
+          description: Bearer token is missing, invalid, expired, or resolves to an inactive account.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shop-applications:
@@ -569,7 +574,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Short-lived HS256 access token issued by the Identity module; clients must send it only in the Authorization header over HTTPS.
+      description: Short-lived HS256 access token issued by Identity. The API validates it and resolves the subject to the active user's current roles; send it only in the Authorization header over HTTPS.
   parameters:
     ShopId:
       name: shopId

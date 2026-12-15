@@ -15,7 +15,7 @@ Identity owns local user credentials and public registration/sign-in operations.
 
 Sign-in returns a locally signed HS256 bearer JWT with a 15-minute lifetime. The key comes from `AUTH_TOKEN_SECRET`, must be at least 32 bytes, and is supplied through local environment configuration or a deployment secret manager. Do not persist or log the signing key or issued tokens. Registration does not return a token. No refresh token is issued; the user signs in again when the access token expires.
 
-The HTTP adapter validates and parses requests, calls Identity with the request body, and returns only a public identity or the sign-in token response. For protected routes, the HTTP boundary will validate token signature, issuer, audience, and expiry, then resolve the subject to an active user and current roles through Identity. It will pass an immutable actor context to application services. A token's role claims are signed but do not replace current account-status/role checks or resource ownership checks in the owning modules.
+The HTTP adapter validates and parses requests, calls Identity with the request body, and returns only a public identity or the sign-in token response. For protected routes, the HTTP boundary validates token algorithm, signature, issuer, audience, and time claims, then resolves the subject to an active user and current roles through Identity. It passes an immutable actor context to application services. A token's role claims do not replace current account-status/role checks or resource ownership checks in the owning modules.
 
 Use the stable `application/problem+json` error contract. Malformed JSON and unsupported content have generic `400`/`415` responses; field errors use `422`; duplicate registration returns `409 ACCOUNT_UNAVAILABLE`; every unknown, suspended, or wrong-password sign-in returns the same `401 INVALID_CREDENTIALS`. These responses do not include submitted credentials, account lookup details, authorization internals, SQL, or database messages. Log failed identity operations with a correlation ID, outcome, and allowlisted failure category only.
 
@@ -31,7 +31,7 @@ Use the stable `application/problem+json` error contract. Malformed JSON and uns
 - **Benefit:** Registration, credential storage, and sign-in stay behind the existing Identity module boundary and use no external identity dependency.
 - **Cost:** The application now owns password verification, signing-key rotation, abuse protection, and account-recovery design. Rate limiting and recovery flows are prerequisites for production exposure; no production readiness is implied by implementing these endpoints.
 - The database credential table is separate from profile data and enforces the stored scrypt format. API and log contracts must remain credential-free.
-- Existing protected marketplace routes remain unimplemented until bearer-token verification and authorization middleware are added.
+- Protected routes apply authentication and broad role guards before module dispatch; per-resource ownership verification remains with the owning service.
 
 ## Verification
 

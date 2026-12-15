@@ -112,9 +112,9 @@ test("valid request IDs are echoed and logged with safe route templates", async 
       event.event === "http.request_completed" &&
       event.request_id === generatedId,
   );
-  assert.equal(safeRoute.level, "error");
+  assert.equal(safeRoute.level, "warn");
   assert.equal(safeRoute.route, "/v1/orders/{id}");
-  assert.equal(safeRoute.status_code, 501);
+  assert.equal(safeRoute.status_code, 401);
   assert.equal(JSON.stringify(events).includes("private-order-id"), false);
   assert.equal(JSON.stringify(events).includes("access_token"), false);
 
@@ -347,7 +347,7 @@ test("default logger preserves startup and completion events at every configured
         );
         assert.ok(completion, `completion record missing at LOG_LEVEL=${logLevel}`);
         assert.equal(completion.status_code, response.status);
-        assert.equal(response.status, [200, 404, 501][index]);
+        assert.equal(response.status, [200, 404, 401][index]);
         assert.equal(completion.event, "http.request_completed");
         assert.equal(completion.service, "neighbourhood-market-hub");
         assert.equal(completion.request_id, response.headers.get("x-request-id"));
@@ -397,17 +397,17 @@ test("startup logs configuration and database failures as safe structured record
   assert.equal(databaseFailure.stderr.includes("postgresql://"), false);
 });
 
-test("known module routes delegate to their public service boundary", async () => {
+test("known public routes delegate to their public service boundary", async () => {
   const modules = createModuleServices();
   const baseUrl = await startApplication({ modules });
-  const response = await fetch(`${baseUrl}/v1/orders`, { method: "POST" });
+  const response = await fetch(`${baseUrl}/v1/listings`);
 
   assert.equal(response.status, 501);
   assert.deepEqual(await response.json(), {
     error: {
       code: "FEATURE_NOT_IMPLEMENTED",
-      module: "orders",
-      operation: "submitOrder",
+      module: "catalogue",
+      operation: "browseListings",
     },
   });
 });
@@ -428,8 +428,8 @@ test("unexpected errors return a safe response and log only correlation data", a
   const events = [];
   const modules = {
     ...createModuleServices(),
-    orders: {
-      submitOrder: () => {
+    catalogue: {
+      browseListings: () => {
         throw new Error("database password must not escape");
       },
     },
@@ -438,7 +438,7 @@ test("unexpected errors return a safe response and log only correlation data", a
     modules,
     logger: captureLogger(events),
   });
-  const response = await fetch(`${baseUrl}/v1/orders`, { method: "POST" });
+  const response = await fetch(`${baseUrl}/v1/listings`);
   const body = await response.text();
 
   assert.equal(response.status, 500);
@@ -468,25 +468,27 @@ test("unexpected errors return a safe response and log only correlation data", a
 test("request bodies over the configured limit are rejected before routing", async () => {
   const config = { ...loadConfig({ APP_ENV: "test" }), maxRequestBodyBytes: 1024 };
   const baseUrl = await startApplication({ config });
-  const response = await fetch(`${baseUrl}/v1/orders`, {
+  const response = await fetch(`${baseUrl}/v1/identity/register`, {
     method: "POST",
+    headers: { "content-type": "application/json" },
     body: "x".repeat(1025),
   });
 
   assert.equal(response.status, 413);
   assert.deepEqual(await response.json(), {
-    error: {
-      code: "CONTENT_TOO_LARGE",
-      message: "Request body exceeds the allowed size.",
-    },
+    type: "about:blank",
+    title: "Content too large",
+    status: 413,
+    code: "CONTENT_TOO_LARGE",
   });
 });
 
 test("chunked request bodies over the configured limit are rejected", async () => {
   const config = { ...loadConfig({ APP_ENV: "test" }), maxRequestBodyBytes: 1024 };
   const baseUrl = await startApplication({ config });
-  const response = await fetch(`${baseUrl}/v1/orders`, {
+  const response = await fetch(`${baseUrl}/v1/identity/register`, {
     method: "POST",
+    headers: { "content-type": "application/json" },
     body: new ReadableStream({
       start(controller) {
         controller.enqueue(new Uint8Array(1025));
@@ -498,6 +500,7 @@ test("chunked request bodies over the configured limit are rejected", async () =
 
   assert.equal(response.status, 413);
   assert.equal(response.headers.get("connection"), "close");
+  assert.equal((await response.json()).code, "CONTENT_TOO_LARGE");
 });
 
 test("default logger emits structured fields and filters unapproved data", () => {

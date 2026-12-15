@@ -1,12 +1,12 @@
 # Authorization and validation matrix
 
-The identity, authentication, and authorization decisions are recorded in [ADR 0007](../adr/0007-local-identity-api.md), [ADR 0005](../adr/0005-authentication-and-identity.md) (superseded), and [ADR 0006](../adr/0006-authorization-and-ownership.md). This document expands those decisions into the proposed `/v1` request and validation policy; protected routes must not be enabled until the token verification and ownership checks are implemented.
+The identity, authentication, and authorization decisions are recorded in [ADR 0007](../adr/0007-local-identity-api.md), [ADR 0005](../adr/0005-authentication-and-identity.md) (superseded), and [ADR 0006](../adr/0006-authorization-and-ownership.md). This document expands those decisions into the `/v1` request and validation policy. The HTTP boundary validates bearer credentials and broad role capabilities; each owning service must still implement resource ownership checks before protected business data or mutations are enabled.
 
 This is the implementation policy for the `/v1` contract in [the API specification](../api/openapi.yaml), consistent with the [modular domain boundaries](../../MARKETPLACE-DOMAIN.md) and [relational model](../data-model.md). Apply the rules on every request, not just when rendering the client UI. A valid login proves actor identity; it does not prove access to a particular shop, listing, inventory record, order, or notification.
 
 ## Authorization decision sequence
 
-1. For protected routes, validate the locally issued HS256 access token (signature, expected issuer and audience, expiry) using the configured signing secret, then resolve the token subject to an active user and current roles through Identity. Derive an immutable actor context. Never accept actor IDs or roles supplied in the request body, query, or headers other than the verified bearer token.
+1. For protected routes, validate the locally issued HS256 access token (algorithm, signature, expected issuer and audience, issue/expiry times) using the configured signing secret, then resolve the token subject to an active user and current roles through Identity. Derive an immutable actor context. Never accept actor IDs or roles supplied in the request body, query, or headers other than the verified bearer token.
 2. Deny suspended/closed accounts and roles that are not allowed for the action. Administrator access is a separate, explicitly granted role; seller/customer roles do not imply administrator access.
 3. Load the target resource through its owning module and check the actor-to-resource relationship there before mutation or returning private data. For nested paths, verify every supplied parent ID matches the actual child relationship.
 4. Only then validate domain state and execute the operation. Recheck mutable state (shop status, order status, stock) within the same transaction or conditional write that commits the change.

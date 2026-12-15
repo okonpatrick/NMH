@@ -5,6 +5,8 @@ import { pathToFileURL } from "node:url";
 import { TextDecoder } from "node:util";
 import { loadConfig } from "./config.js";
 import { createPostgresDatabase, databaseErrorCode } from "./database/postgres.js";
+import { authenticateRequest } from "./http/authentication.js";
+import { hasAnyRole } from "./http/authorization.js";
 import { registerRoutes } from "./http/routes.js";
 import { createCatalogueService } from "./modules/catalogue/index.js";
 import { IdentityError, createIdentityService } from "./modules/identity/index.js";
@@ -33,11 +35,12 @@ function sendJson(response, statusCode, body, requestId) {
   response.end(JSON.stringify(body));
 }
 
-function sendProblem(response, statusCode, body, requestId) {
+function sendProblem(response, statusCode, body, requestId, headers = {}) {
   response.writeHead(statusCode, {
     "content-type": "application/problem+json; charset=utf-8",
     "cache-control": "no-store",
     "x-request-id": requestId,
+    ...headers,
   });
   response.end(JSON.stringify(body));
 }
@@ -306,43 +309,6 @@ export function createApplication({
         routeTemplate = matchedRoute.template;
       }
 
-      const requestBody = await readRequestBody(
-        request,
-        config.maxRequestBodyBytes,
-        matchedRoute?.requiresJsonBody === true,
-      );
-      if (requestBody.tooLarge) {
-        if (matchedRoute?.requiresJsonBody) {
-          logIdentityRejection(logger, matchedRoute, requestId, "content_too_large");
-        }
-        response.shouldKeepAlive = false;
-        response.setHeader("Connection", "close");
-        if (matchedRoute?.requiresJsonBody) {
-          return sendProblem(
-            response,
-            413,
-            {
-              type: "about:blank",
-              title: "Content too large",
-              status: 413,
-              code: "CONTENT_TOO_LARGE",
-            },
-            requestId,
-          );
-        }
-        return sendJson(
-          response,
-          413,
-          {
-            error: {
-              code: "CONTENT_TOO_LARGE",
-              message: "Request body exceeds the allowed size.",
-            },
-          },
-          requestId,
-        );
-      }
-
       if (request.method === "GET" && url.pathname === "/health/live") {
         return sendJson(response, 200, { status: "live" }, requestId);
       }
@@ -398,6 +364,78 @@ export function createApplication({
           response,
           404,
           { error: { code: "NOT_FOUND", message: "Route not found." } },
+          requestId,
+        );
+      }
+
+      let actor = null;
+      if (matchedRoute.requiresAuthentication) {
+        actor = await authenticateRequest(request, {
+          identity: modules.identity,
+          tokenSecret: config.authTokenSecret,
+        });
+        if (!actor) {
+          return sendProblem(
+            response,
+            401,
+            {
+              type: "about:blank",
+              title: "Authentication required",
+              status: 401,
+              code: "UNAUTHENTICATED",
+            },
+            requestId,
+            { "www-authenticate": "Bearer" },
+          );
+        }
+        if (!hasAnyRole(actor, matchedRoute.requiredRoles)) {
+          return sendProblem(
+            response,
+            403,
+            {
+              type: "about:blank",
+              title: "Forbidden",
+              status: 403,
+              code: "FORBIDDEN",
+            },
+            requestId,
+          );
+        }
+      }
+
+      const requestBody = await readRequestBody(
+        request,
+        config.maxRequestBodyBytes,
+        matchedRoute.requiresJsonBody,
+      );
+      if (requestBody.tooLarge) {
+        if (matchedRoute.requiresJsonBody) {
+          logIdentityRejection(logger, matchedRoute, requestId, "content_too_large");
+        }
+        response.shouldKeepAlive = false;
+        response.setHeader("Connection", "close");
+        if (matchedRoute.requiresJsonBody) {
+          return sendProblem(
+            response,
+            413,
+            {
+              type: "about:blank",
+              title: "Content too large",
+              status: 413,
+              code: "CONTENT_TOO_LARGE",
+            },
+            requestId,
+          );
+        }
+        return sendJson(
+          response,
+          413,
+          {
+            error: {
+              code: "CONTENT_TOO_LARGE",
+              message: "Request body exceeds the allowed size.",
+            },
+          },
           requestId,
         );
       }
@@ -483,7 +521,7 @@ export function createApplication({
 
       let result;
       try {
-        result = await matchedRoute.invoke({ body });
+        result = await matchedRoute.invoke({ body, actor });
       } catch (error) {
         if (matchedRoute.operation === "register" || matchedRoute.operation === "signIn") {
           if (error instanceof IdentityError) {

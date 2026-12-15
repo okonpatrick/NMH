@@ -37,7 +37,7 @@ Use `.env` only for local development. Staging and production inject environment
 
 The HTTP body-size cap is supported and enforced by the Node server. Rate limiting is not implemented in this skeleton; configure it at the shared ingress/API gateway when deployed rather than relying on a per-process memory counter.
 
-The HTTP server listens on the validated `HOST` and `PORT`. `GET /health/live` checks only process liveness; `GET /health/ready` verifies PostgreSQL connectivity and returns `503` while unavailable; `GET /health/metrics` reports aggregate in-process counters. Keep all health and metrics endpoints on a private/internal interface. See the [health, readiness, and operations guide](docs/observability/health-readiness.md) for response semantics and operational checks. Marketplace routes are registered but intentionally return `501 FEATURE_NOT_IMPLEMENTED` until their feature work and authentication are implemented. They do not yet read or change marketplace data; do not expose them as production business APIs yet.
+The HTTP server listens on the validated `HOST` and `PORT`. `GET /health/live` checks only process liveness; `GET /health/ready` verifies PostgreSQL connectivity and returns `503` while unavailable; `GET /health/metrics` reports aggregate in-process counters. Keep all health and metrics endpoints on a private/internal interface. See the [health, readiness, and operations guide](docs/observability/health-readiness.md) for response semantics and operational checks. Marketplace route authentication and broad role guards run before service dispatch, but marketplace operations remain unimplemented and return `501 FEATURE_NOT_IMPLEMENTED` after authorization. Resource ownership checks are still required before enabling those operations as production APIs.
 
 See [database setup and migrations](docs/database/migrations.md) for migration commands, reset safeguards, schema guarantees, and index access patterns.
 
@@ -47,7 +47,7 @@ See [database setup and migrations](docs/database/migrations.md) for migration c
 
 | Module | Responsibility | Public service boundary |
 | --- | --- | --- |
-| `identity` | Customer registration, sign-in, credentials, and account/role lookups | `register()`, `signIn()`, `getCurrentUser()` |
+| `identity` | Customer registration, sign-in, credentials, active-user resolution, and current role lookups | `register()`, `signIn()`, `getCurrentUser()`, `getAuthenticatedActor()` |
 | `shops` | Seller applications, approval, shop status and ownership | `applyForShop()`, `listMyShops()`, `getMyShop()`, `getPublicShop()`, `reviewApplication()`, `decideApplication()` |
 | `catalogue` | Listing details, publication and public browse | `browseListings()`, `getListing()`, `listSellerListings()`, `createListing()`, `updateListing()`, `setPublication()` |
 | `inventory` | Stock adjustments and availability/reservation rules | `getInventory()`, `adjustInventory()` |
@@ -60,7 +60,7 @@ Identity registration and sign-in use the database credential store. Other modul
 
 Routes may call a module's public application-service interface only. Modules must not import another module's internal implementation or read/write its persistence. Cross-module calls follow `MARKETPLACE-DOMAIN.md` and use the owning module's service contract; order lifecycle notifications are events. Shared HTTP/runtime code stays in `src/http` and the composition root; it does not become an owner of business rules.
 
-Public identity endpoints are `POST /v1/identity/register` and `POST /v1/identity/sign-in`; their request and response contracts are in the [API specification](docs/api/openapi.yaml). Other marketplace routes remain unimplemented and return `501 FEATURE_NOT_IMPLEMENTED`. Protected routes must not be exposed until bearer-token verification and role/ownership checks are implemented. Unknown method/path combinations return a stable JSON `404 NOT_FOUND`. Unexpected handler errors return a generic `500 INTERNAL_ERROR`; internal exception messages are not returned to clients. HTTP requests accept a valid UUID in `X-Request-ID` or generate one, then return it in that header. Structured lifecycle events use route templates and omit raw URLs, bodies, credentials, tokens, and exception details; see the [logging policy](docs/observability/logging.md).
+Public identity endpoints are `POST /v1/identity/register` and `POST /v1/identity/sign-in`; their request and response contracts are in the [API specification](docs/api/openapi.yaml). Protected routes validate bearer tokens and enforce broad role capabilities before dispatching to their owning modules; resource ownership remains an application-service responsibility. Marketplace operations are not yet implemented and return `501 FEATURE_NOT_IMPLEMENTED` after route guards allow them. Unknown method/path combinations return a stable JSON `404 NOT_FOUND`. Unexpected handler errors return a generic `500 INTERNAL_ERROR`; internal exception messages are not returned to clients. HTTP requests accept a valid UUID in `X-Request-ID` or generate one, then return it in that header. Structured lifecycle events use route templates and omit raw URLs, bodies, credentials, tokens, and exception details; see the [logging policy](docs/observability/logging.md).
 
 ## Verification
 

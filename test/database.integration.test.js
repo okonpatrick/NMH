@@ -86,6 +86,16 @@ async function assertIdentityRegistrationSignIn(client) {
     assert.deepEqual(signInBody.user, registrationBody.user);
     assert.equal(typeof signInBody.accessToken, "string");
     assert.equal(JSON.stringify(signInBody).includes(password), false);
+
+    const currentUser = await fetch(
+      `http://127.0.0.1:${server.address().port}/v1/me`,
+      { headers: { authorization: `Bearer ${signInBody.accessToken}` } },
+    );
+    assert.equal(currentUser.status, 200);
+    assert.deepEqual(await currentUser.json(), {
+      id: registrationBody.user.id,
+      roles: ["customer"],
+    });
   } finally {
     await new Promise((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),

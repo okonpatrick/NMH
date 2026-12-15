@@ -1,6 +1,5 @@
 import { createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { notImplemented } from "../not-implemented.js";
 
 const scryptAsync = promisify(scrypt);
 const SCRYPT_OPTIONS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -190,7 +189,29 @@ function accountUnavailableError() {
 
 export function createIdentityService({ database, authTokenSecret } = {}) {
   return Object.freeze({
-    getCurrentUser: () => notImplemented("identity", "getCurrentUser"),
+    getCurrentUser({ actor }) {
+      return { id: actor.userId, roles: actor.roles };
+    },
+    async getAuthenticatedActor({ userId }) {
+      const result = await database.query(
+        `SELECT users.id, users.status,
+                COALESCE(
+                    array_agg(user_roles.role_code ORDER BY user_roles.role_code)
+                        FILTER (WHERE user_roles.role_code IS NOT NULL),
+                    '{}'
+                ) AS roles
+         FROM users
+         LEFT JOIN user_roles ON user_roles.user_id = users.id
+         WHERE users.id = $1
+         GROUP BY users.id`,
+        [userId],
+      );
+      const user = result.rows[0];
+      if (!user || user.status !== "active") {
+        return null;
+      }
+      return { userId: user.id, roles: user.roles };
+    },
     async register({ body }) {
       const { email, displayName, password } = validateRegistration(body);
       const passwordHash = await hashPassword(password);
