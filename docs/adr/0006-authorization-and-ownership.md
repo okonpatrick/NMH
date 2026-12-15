@@ -29,6 +29,8 @@ A user becomes a seller by submitting an application. An administrator approves 
 
 For every seller operation, resolve the resource through its owning module and verify its actual shop relationship and Shops membership. For nested routes, verify that the supplied parent ID matches the resolved child. In particular, a seller must not read or change another seller's protected shop, listing, stock, order, or fulfilment state, even when they know its identifier. Perform authorization and mutable-state checks in the transaction or conditional write that commits a mutation.
 
+Seller shop creation uses the verified actor as the owner and creates the owner membership in the same transaction. Private shop reads filter by both shop ID and owner ID; profile updates include both identifiers and the active-state requirement in the same conditional `UPDATE`. A missing, foreign, or unavailable shop returns the same `404`. The seller shop routes are seller-only; administrator application review and decisions stay on separate named routes and do not grant an owner bypass.
+
 ## Alternatives considered
 
 - **Role-only authorization:** Rejected because all sellers share the seller role; it would allow one seller to act on another seller's resources.

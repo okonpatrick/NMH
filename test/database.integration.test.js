@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import pg from "pg";
 import { test } from "node:test";
@@ -10,6 +10,27 @@ import { createApplication, createModuleServices } from "../src/server.js";
 
 const { Pool } = pg;
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+
+function createTestAccessToken(userId, tokenSecret) {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString(
+    "base64url",
+  );
+  const payload = Buffer.from(
+    JSON.stringify({
+      iss: "neighbourhood-market-hub",
+      aud: "neighbourhood-market-hub-api",
+      sub: userId,
+      iat: nowSeconds,
+      exp: nowSeconds + 900,
+    }),
+  ).toString("base64url");
+  const signingInput = `${header}.${payload}`;
+  const signature = createHmac("sha256", tokenSecret)
+    .update(signingInput)
+    .digest("base64url");
+  return `${signingInput}.${signature}`;
+}
 
 async function assertConstraintViolation(client, constraint, operation) {
   await client.query("SAVEPOINT constraint_probe");
@@ -35,11 +56,12 @@ async function assertIdentityRegistrationSignIn(client) {
     }),
     query: (sql, values) => client.query(sql, values),
   };
+  const events = [];
   const server = createApplication({
     config,
     database,
     modules: createModuleServices({ database, authTokenSecret }),
-    logger: { info() {}, warn() {}, error() {} },
+    logger: { info() {}, warn(event) { events.push(event); }, error() {} },
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -96,6 +118,76 @@ async function assertIdentityRegistrationSignIn(client) {
       id: registrationBody.user.id,
       roles: ["customer"],
     });
+
+    await client.query(
+      "INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'seller')",
+      [registrationBody.user.id],
+    );
+    const sellerToken = signInBody.accessToken;
+    const shopsEndpoint = `http://127.0.0.1:${server.address().port}/v1/seller/shops`;
+    const createShop = await fetch(shopsEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Integration Shop", slug: `integration-${randomUUID()}` }),
+    });
+    assert.equal(createShop.status, 201);
+    const shop = await createShop.json();
+    assert.equal(shop.name, "Integration Shop");
+    assert.equal(shop.status, "active");
+
+    const readShop = await fetch(`${shopsEndpoint}/${shop.id}`, {
+      headers: { authorization: `Bearer ${sellerToken}` },
+    });
+    assert.equal(readShop.status, 200);
+    assert.deepEqual(await readShop.json(), shop);
+
+    const updateShop = await fetch(`${shopsEndpoint}/${shop.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Updated Integration Shop" }),
+    });
+    assert.equal(updateShop.status, 200);
+    assert.equal((await updateShop.json()).name, "Updated Integration Shop");
+
+    const otherSellerId = randomUUID();
+    await client.query(
+      "INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Other Seller')",
+      [otherSellerId, `other-${otherSellerId}@example.test`],
+    );
+    await client.query(
+      "INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'seller')",
+      [otherSellerId],
+    );
+    const otherSellerToken = createTestAccessToken(otherSellerId, authTokenSecret);
+    const foreignRead = await fetch(`${shopsEndpoint}/${shop.id}`, {
+      headers: { authorization: `Bearer ${otherSellerToken}` },
+    });
+    assert.equal(foreignRead.status, 404);
+    assert.equal((await foreignRead.json()).code, "NOT_FOUND");
+    const foreignUpdate = await fetch(`${shopsEndpoint}/${shop.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${otherSellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Unauthorized Change" }),
+    });
+    assert.equal(foreignUpdate.status, 404);
+    assert.equal((await foreignUpdate.json()).code, "NOT_FOUND");
+    const unchangedShop = await fetch(`${shopsEndpoint}/${shop.id}`, {
+      headers: { authorization: `Bearer ${sellerToken}` },
+    });
+    assert.equal((await unchangedShop.json()).name, "Updated Integration Shop");
+    assert.equal(
+      events.filter((event) => event.event === "shops.ownership_denied").length,
+      2,
+    );
   } finally {
     await new Promise((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),

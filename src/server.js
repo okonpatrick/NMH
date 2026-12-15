@@ -13,12 +13,12 @@ import { IdentityError, createIdentityService } from "./modules/identity/index.j
 import { createInventoryService } from "./modules/inventory/index.js";
 import { createNotificationsService } from "./modules/notifications/index.js";
 import { createOrdersService } from "./modules/orders/index.js";
-import { createShopsService } from "./modules/shops/index.js";
+import { createShopsService, ShopsError } from "./modules/shops/index.js";
 
 export function createModuleServices({ database, authTokenSecret } = {}) {
   return Object.freeze({
     identity: createIdentityService({ database, authTokenSecret }),
-    shops: createShopsService(),
+    shops: createShopsService({ database }),
     catalogue: createCatalogueService(),
     inventory: createInventoryService(),
     orders: createOrdersService(),
@@ -52,6 +52,7 @@ const REQUIRED_LOG_EVENTS = new Set([
   "identity.registration_failed",
   "identity.sign_in_failed",
   "identity.request_failed",
+  "shops.ownership_denied",
 ]);
 const SERVICE_NAME = "neighbourhood-market-hub";
 const READINESS_TIMEOUT_MS = 1000;
@@ -71,6 +72,7 @@ const SAFE_LOG_FIELDS = new Set([
   "failure_category",
   "dependency",
   "outcome",
+  "resource_type",
   "order_reference",
   "stock_conflict_id",
   "notification_work_id",
@@ -521,8 +523,29 @@ export function createApplication({
 
       let result;
       try {
-        result = await matchedRoute.invoke({ body, actor });
+        result = await matchedRoute.invoke({ body, actor }, url.pathname);
       } catch (error) {
+        if (error instanceof ShopsError) {
+          if (error.category === "inaccessible_or_missing") {
+            logger.warn?.({
+              event: "shops.ownership_denied",
+              request_id: requestId,
+              outcome: "denied",
+              failure_category: error.category,
+              resource_type: "shop",
+            });
+          }
+          const problem = {
+            type: "about:blank",
+            title: error.title,
+            status: error.status,
+            code: error.code,
+          };
+          if (error.errors) {
+            problem.errors = error.errors;
+          }
+          return sendProblem(response, error.status, problem, requestId);
+        }
         if (matchedRoute.operation === "register" || matchedRoute.operation === "signIn") {
           if (error instanceof IdentityError) {
             logIdentityRejection(logger, matchedRoute, requestId, error.category);
@@ -576,7 +599,7 @@ export function createApplication({
 
       return sendJson(
         response,
-        matchedRoute.operation === "register" ? 201 : 200,
+        matchedRoute.successStatus,
         result,
         requestId,
       );

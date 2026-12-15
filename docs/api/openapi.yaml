@@ -173,7 +173,8 @@ paths:
     get:
       tags: [Shops]
       operationId: listMyShops
-      summary: List shops the caller may manage
+      summary: List shops owned by the authenticated seller
+      description: Returns only shops whose authoritative owner_user_id matches the verified actor.
       responses:
         '200':
           description: Shops owned by the authenticated seller.
@@ -187,6 +188,30 @@ paths:
                     type: array
                     items: {$ref: '#/components/schemas/Shop'}
         default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Shops]
+      operationId: createSellerShop
+      summary: Create a shop for the authenticated seller
+      description: Requires the seller role, which is granted through the approved seller onboarding process. The owner is always the verified actor; client-supplied ownership and lifecycle fields are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateShopRequest'}
+      responses:
+        '201':
+          description: Active shop created with an owner membership for the authenticated seller.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Shop'}
+        '409':
+          description: The shop slug is already in use.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Shop slug unavailable, status: 409, code: SHOP_SLUG_UNAVAILABLE}
+        '422': {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}:
     parameters:
@@ -194,13 +219,43 @@ paths:
     get:
       tags: [Shops]
       operationId: getSellerShop
-      summary: Get a shop the caller may manage
+      summary: Get a shop owned by the authenticated seller
+      description: Missing shops and shops owned by another actor share the same 404 response.
       responses:
         '200':
           description: Seller shop.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Shop'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      tags: [Shops]
+      operationId: updateSellerShop
+      summary: Update an active shop owned by the authenticated seller
+      description: Ownership and active status are checked in the same conditional update. Only name and slug are editable; lifecycle changes are not exposed through seller routes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateShopRequest'}
+      responses:
+        '200':
+          description: Updated shop.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Shop'}
+        '404':
+          description: The shop is missing, inaccessible, or not active.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Not found, status: 404, code: NOT_FOUND}
+        '409':
+          description: The requested shop slug is already in use.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings:
@@ -688,6 +743,20 @@ components:
       properties:
         decision: {type: string, enum: [approve, reject]}
         reason: {type: string, minLength: 1, maxLength: 500}
+    CreateShopRequest:
+      type: object
+      additionalProperties: false
+      required: [name, slug]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 120}
+        slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 80}
+    UpdateShopRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {type: string, minLength: 1, maxLength: 120}
+        slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 80}
     Shop:
       type: object
       additionalProperties: false

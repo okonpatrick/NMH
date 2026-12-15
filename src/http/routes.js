@@ -3,20 +3,34 @@ function route(
   pattern,
   service,
   operation,
-  { requiresJsonBody = false, publicRoute = false, roles = [] } = {},
+  {
+    requiresJsonBody = false,
+    publicRoute = false,
+    roles = [],
+    pathParamNames = [],
+    successStatus = 200,
+  } = {},
 ) {
   return {
     method,
     pattern,
     operation,
+    successStatus,
     requiresJsonBody,
     requiresAuthentication: !publicRoute,
     requiredRoles: roles,
     template: pattern.source
       .replace(/^\^|\$$/g, "")
       .replaceAll("\\/", "/")
+      .replaceAll("([^/]+)", "{id}")
       .replaceAll("[^/]+", "{id}"),
-    invoke: (context) => service[operation](context),
+    invoke: (context, pathname) => {
+      const match = pattern.exec(pathname);
+      const params = Object.fromEntries(
+        pathParamNames.map((name, index) => [name, match?.[index + 1]]),
+      );
+      return service[operation]({ ...context, params });
+    },
   };
 }
 
@@ -25,6 +39,7 @@ export function registerRoutes(modules) {
     route("POST", /^\/v1\/identity\/register$/, modules.identity, "register", {
       requiresJsonBody: true,
       publicRoute: true,
+      successStatus: 201,
     }),
     route("POST", /^\/v1\/identity\/sign-in$/, modules.identity, "signIn", {
       requiresJsonBody: true,
@@ -37,9 +52,29 @@ export function registerRoutes(modules) {
     route("GET", /^\/v1\/seller\/shops$/, modules.shops, "listMyShops", {
       roles: ["seller"],
     }),
-    route("GET", /^\/v1\/seller\/shops\/[^/]+$/, modules.shops, "getMyShop", {
+    route("POST", /^\/v1\/seller\/shops$/, modules.shops, "createShop", {
+      requiresJsonBody: true,
       roles: ["seller"],
+      successStatus: 201,
     }),
+    route(
+      "GET",
+      /^\/v1\/seller\/shops\/([^/]+)$/,
+      modules.shops,
+      "getMyShop",
+      { roles: ["seller"], pathParamNames: ["shopId"] },
+    ),
+    route(
+      "PATCH",
+      /^\/v1\/seller\/shops\/([^/]+)$/,
+      modules.shops,
+      "updateMyShop",
+      {
+        requiresJsonBody: true,
+        roles: ["seller"],
+        pathParamNames: ["shopId"],
+      },
+    ),
     route("GET", /^\/v1\/shops\/[^/]+$/, modules.shops, "getPublicShop", {
       publicRoute: true,
     }),
