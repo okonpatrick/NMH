@@ -386,6 +386,58 @@ test("identity endpoints reject malformed and unsupported request content", asyn
   );
 });
 
+test("registration and sign-in reject unsupported content encodings", async () => {
+  const state = createIdentityDatabase();
+  const events = [];
+  const baseUrl = await startIdentityApplication(state.database, events);
+  const requests = [
+    {
+      operation: "register",
+      path: "/v1/identity/register",
+      category: "identity.registration_failed",
+      body: {
+        displayName: "Casey",
+        email: "casey@example.test",
+        password: "a sufficiently long password",
+      },
+    },
+    {
+      operation: "signIn",
+      path: "/v1/identity/sign-in",
+      category: "identity.sign_in_failed",
+      body: { email: "casey@example.test", password: "a sufficiently long password" },
+    },
+  ];
+
+  for (const request of requests) {
+    const response = await fetch(`${baseUrl}${request.path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      body: JSON.stringify(request.body),
+    });
+    assert.equal(response.status, 415);
+    assert.deepEqual(await response.json(), {
+      type: "about:blank",
+      title: "Unsupported media type",
+      status: 415,
+      code: "UNSUPPORTED_MEDIA_TYPE",
+    });
+    assert.ok(
+      events.some(
+        (event) =>
+          event.event === request.category &&
+          event.request_id === response.headers.get("x-request-id") &&
+          event.outcome === "rejected" &&
+          event.failure_category === "unsupported_content_encoding",
+      ),
+      `${request.operation} rejection event missing`,
+    );
+  }
+});
+
 test("identity dependency failures return a safe response and sanitized event", async () => {
   const events = [];
   const database = {

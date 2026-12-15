@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import pg from "pg";
 import { test } from "node:test";
 import { applyMigrations, getMigrationStatus } from "../scripts/database.js";
 import { seedLocalMarketplace } from "../scripts/seed.js";
+import { loadConfig } from "../src/config.js";
+import { createApplication, createModuleServices } from "../src/server.js";
 
 const { Pool } = pg;
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -20,6 +23,74 @@ async function assertConstraintViolation(client, constraint, operation) {
   await client.query("RELEASE SAVEPOINT constraint_probe");
   assert.ok(failure, `Expected ${constraint} to reject the write.`);
   assert.equal(failure.constraint, constraint);
+}
+
+async function assertIdentityRegistrationSignIn(client) {
+  const authTokenSecret = "postgres-integration-test-signing-secret";
+  const config = loadConfig({ APP_ENV: "test", AUTH_TOKEN_SECRET: authTokenSecret });
+  const database = {
+    connect: async () => ({
+      query: (sql, values) => client.query(sql, values),
+      release() {},
+    }),
+    query: (sql, values) => client.query(sql, values),
+  };
+  const server = createApplication({
+    config,
+    database,
+    modules: createModuleServices({ database, authTokenSecret }),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+
+  const email = `identity-${randomUUID()}@example.test`;
+  const password = "postgres integration customer password";
+  const endpoint = `http://127.0.0.1:${server.address().port}/v1/identity`;
+  try {
+    const registration = await fetch(`${endpoint}/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ displayName: "Integration Customer", email, password }),
+    });
+    assert.equal(registration.status, 201);
+    const registrationBody = await registration.json();
+    assert.deepEqual(registrationBody.user, {
+      id: registrationBody.user.id,
+      email,
+      displayName: "Integration Customer",
+      roles: ["customer"],
+    });
+    assert.equal(JSON.stringify(registrationBody).includes(password), false);
+
+    const storedUser = await client.query(
+      `SELECT users.status, credentials.password_hash
+       FROM users
+       JOIN user_credentials AS credentials ON credentials.user_id = users.id
+       WHERE users.id = $1`,
+      [registrationBody.user.id],
+    );
+    assert.equal(storedUser.rows[0].status, "active");
+    assert.match(storedUser.rows[0].password_hash, /^scrypt\$32768\$8\$1\$/);
+    assert.notEqual(storedUser.rows[0].password_hash, password);
+
+    const signIn = await fetch(`${endpoint}/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    assert.equal(signIn.status, 200);
+    const signInBody = await signIn.json();
+    assert.equal(signInBody.tokenType, "Bearer");
+    assert.equal(signInBody.expiresIn, 900);
+    assert.deepEqual(signInBody.user, registrationBody.user);
+    assert.equal(typeof signInBody.accessToken, "string");
+    assert.equal(JSON.stringify(signInBody).includes(password), false);
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
 }
 
 test(
@@ -313,6 +384,7 @@ test(
       );
       await client.query("ROLLBACK");
       transactionStarted = false;
+      await assertIdentityRegistrationSignIn(client);
     } finally {
       if (transactionStarted) {
         await client.query("ROLLBACK");

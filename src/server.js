@@ -427,6 +427,28 @@ export function createApplication({
             requestId,
           );
         }
+        const contentEncoding = request.headers["content-encoding"]
+          ?.trim()
+          .toLowerCase();
+        if (contentEncoding && contentEncoding !== "identity") {
+          logIdentityRejection(
+            logger,
+            matchedRoute,
+            requestId,
+            "unsupported_content_encoding",
+          );
+          return sendProblem(
+            response,
+            415,
+            {
+              type: "about:blank",
+              title: "Unsupported media type",
+              status: 415,
+              code: "UNSUPPORTED_MEDIA_TYPE",
+            },
+            requestId,
+          );
+        }
         if (requestBody.body.length === 0) {
           logIdentityRejection(logger, matchedRoute, requestId, "invalid_request");
           return sendProblem(
