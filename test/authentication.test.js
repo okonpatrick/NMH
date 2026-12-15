@@ -83,8 +83,8 @@ function createModules() {
   };
 }
 
-async function startAuthServer(modules) {
-  const config = loadConfig({ APP_ENV: "test", AUTH_TOKEN_SECRET: TOKEN_SECRET });
+async function startAuthServer(modules, tokenSecret = TOKEN_SECRET) {
+  const config = loadConfig({ APP_ENV: "test", AUTH_TOKEN_SECRET: tokenSecret });
   const server = createApplication({
     config,
     modules,
@@ -250,4 +250,25 @@ test("authenticated actors without an active Identity record are unauthenticated
   assert.equal(response.status, 401);
   assert.equal((await response.json()).code, "UNAUTHENTICATED");
   assert.equal(calls.some((call) => call.operation === "listMyShops"), false);
+});
+
+test("protected routes accept valid multibyte signing secrets", async () => {
+  const tokenSecret = "é".repeat(16);
+  assert.equal(tokenSecret.length, 16);
+  assert.equal(Buffer.byteLength(tokenSecret, "utf8"), 32);
+
+  const { calls, modules } = createModules();
+  const baseUrl = await startAuthServer(modules, tokenSecret);
+  const response = await fetch(`${baseUrl}/v1/me`, {
+    headers: { authorization: `Bearer ${createToken(CUSTOMER_ID, {}, tokenSecret)}` },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    id: CUSTOMER_ID,
+    roles: ["customer"],
+  });
+  assert.equal(calls.at(-1).operation, "getCurrentUser");
+  assert.equal(calls.at(-1).actor.userId, CUSTOMER_ID);
+  assert.deepEqual(calls.at(-1).actor.roles, ["customer"]);
 });

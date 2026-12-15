@@ -78,7 +78,10 @@ export async function authenticateRequest(
   request,
   { identity, tokenSecret, nowSeconds = Math.floor(Date.now() / 1000) },
 ) {
-  if (typeof tokenSecret !== "string" || tokenSecret.length < 32) {
+  if (
+    typeof tokenSecret !== "string" ||
+    Buffer.byteLength(tokenSecret, "utf8") < 32
+  ) {
     return null;
   }
   const authorization = request.headers.authorization;
