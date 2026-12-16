@@ -306,6 +306,17 @@ paths:
     parameters:
       - {$ref: '#/components/parameters/ShopId'}
       - {$ref: '#/components/parameters/ListingId'}
+    get:
+      tags: [Listings]
+      operationId: getSellerListing
+      summary: Get a listing in an owned shop
+      responses:
+        '200':
+          description: Listing details for the authorized seller.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Listing'}
+        default: {$ref: '#/components/responses/Problem'}
     patch:
       tags: [Listings]
       operationId: updateListing
@@ -314,7 +325,7 @@ paths:
       requestBody:
         required: true
         content:
-          application/merge-patch+json:
+          application/json:
             schema: {$ref: '#/components/schemas/UpdateListingRequest'}
       responses:
         '200':

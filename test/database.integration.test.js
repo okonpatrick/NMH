@@ -400,6 +400,69 @@ async function assertIdentityRegistrationSignIn(client) {
   }
 }
 
+async function assertCatalogueOwnershipHttp(client) {
+  const authTokenSecret = "postgres-catalogue-integration-signing-secret";
+  const database = { connect: async () => ({ query: (sql, values) => client.query(sql, values), release() {} }), query: (sql, values) => client.query(sql, values) };
+  const server = createApplication({ config: loadConfig({ APP_ENV: "test", AUTH_TOKEN_SECRET: authTokenSecret }), database, modules: createModuleServices({ database, authTokenSecret }), logger: { info() {}, warn() {}, error() {} } });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const sellerA = randomUUID();
+  const sellerB = randomUUID();
+  const shopA = randomUUID();
+  const shopB = randomUUID();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const headersFor = (userId) => ({ authorization: `Bearer ${createTestAccessToken(userId, authTokenSecret)}`, "content-type": "application/json" });
+  try {
+    await client.query(`INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Catalogue Seller A'), ($3, $4, 'Catalogue Seller B')`, [sellerA, `catalogue-a-${sellerA}@example.test`, sellerB, `catalogue-b-${sellerB}@example.test`]);
+    await client.query("INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'seller'), ($2, 'seller')", [sellerA, sellerB]);
+    await client.query(`INSERT INTO shops (id, owner_user_id, slug, name, status) VALUES ($1, $2, $3, 'Catalogue Shop A', 'active'), ($4, $5, $6, 'Catalogue Shop B', 'active')`, [shopA, sellerA, `catalogue-a-${shopA}`, shopB, sellerB, `catalogue-b-${shopB}`]);
+    const listingsUrl = `${baseUrl}/v1/seller/shops/${shopA}/listings`;
+    const create = async (body) => fetch(listingsUrl, { method: "POST", headers: headersFor(sellerA), body: JSON.stringify(body) });
+    const firstInput = { slug: "apple-crate", title: "Apple Crate", description: "Fresh apples", unitPrice: "12.50", currency: "NGN" };
+    const first = await create(firstInput);
+    assert.equal(first.status, 201);
+    const firstListing = await first.json();
+    assert.equal(firstListing.shopId, shopA);
+    assert.deepEqual((await client.query("SELECT shop_id AS \"shopId\", seller_user_id AS \"sellerUserId\" FROM listings WHERE id = $1", [firstListing.id])).rows[0], { shopId: shopA, sellerUserId: sellerA });
+    const second = await create({ ...firstInput, slug: "pear-crate", title: "Pear Crate" });
+    assert.equal(second.status, 201);
+    const secondListing = await second.json();
+    await client.query("UPDATE listings SET created_at = '2026-12-16T00:00:00.000Z' WHERE id = ANY($1::uuid[])", [[firstListing.id, secondListing.id]]);
+    const sellerList = await fetch(listingsUrl, { headers: headersFor(sellerA) });
+    assert.equal(sellerList.status, 200);
+    assert.deepEqual((await sellerList.json()).data.map((listing) => listing.id), [firstListing.id, secondListing.id].sort());
+    const detailUrl = `${listingsUrl}/${firstListing.id}`;
+    assert.equal((await (await fetch(detailUrl, { headers: headersFor(sellerA) })).json()).id, firstListing.id);
+    const update = await fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerA), body: JSON.stringify({ title: "Orchard Apple Crate" }) });
+    assert.equal(update.status, 200);
+    assert.equal((await update.json()).title, "Orchard Apple Crate");
+    for (const request of [
+      () => fetch(`${baseUrl}/v1/seller/shops/${shopB}/listings`, { method: "POST", headers: headersFor(sellerA), body: JSON.stringify({ ...firstInput, slug: "stolen-listing" }) }),
+      () => fetch(detailUrl, { headers: headersFor(sellerB) }),
+      () => fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerB), body: JSON.stringify({ title: "Hijacked" }) }),
+    ]) {
+      const response = await request();
+      assert.equal(response.status, 404);
+      assert.deepEqual(await response.json(), { type: "about:blank", title: "Not found", status: 404, code: "NOT_FOUND" });
+    }
+    assert.equal((await client.query("SELECT title FROM listings WHERE id = $1", [firstListing.id])).rows[0].title, "Orchard Apple Crate");
+    const invalid = await create({ ...firstInput, slug: "bad slug", unitPrice: "-1", currency: "ngn" });
+    assert.equal(invalid.status, 422);
+    assert.equal(invalid.headers.get("content-type"), "application/problem+json; charset=utf-8");
+    const invalidBody = await invalid.json();
+    assert.equal(invalidBody.code, "VALIDATION_FAILED");
+    assert.equal(invalidBody.status, 422);
+    assert.equal(invalidBody.title, "Validation failed");
+    assert.ok(Array.isArray(invalidBody.errors));
+    assert.equal((await client.query("SELECT count(*)::int AS count FROM listings WHERE shop_id = $1", [shopA])).rows[0].count, 2);
+    const duplicate = await create(firstInput);
+    assert.equal(duplicate.status, 409);
+    assert.deepEqual(await duplicate.json(), { type: "about:blank", title: "Listing slug unavailable", status: 409, code: "LISTING_SLUG_UNAVAILABLE" });
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
+}
+
 test(
   "PostgreSQL baseline applies and enforces marketplace constraints",
   { skip: testDatabaseUrl ? false : "Set TEST_DATABASE_URL to run real PostgreSQL integration checks." },
@@ -698,6 +761,7 @@ test(
       await client.query("ROLLBACK");
       transactionStarted = false;
       await assertIdentityRegistrationSignIn(client);
+      await assertCatalogueOwnershipHttp(client);
     } finally {
       if (transactionStarted) {
         await client.query("ROLLBACK");
