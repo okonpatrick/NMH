@@ -8,6 +8,8 @@ const FIELDS = ["slug", "title", "description", "unitPrice", "currency"];
 const LISTING_COLUMNS = `l.id, l.shop_id AS "shopId", l.slug, l.title, l.description,
   l.unit_price::text AS "unitPrice", l.currency, l.status,
   l.created_at AS "createdAt", l.updated_at AS "updatedAt"`;
+const LISTING_CURSOR_TIMESTAMP = `to_char(l.created_at AT TIME ZONE 'UTC',
+  'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorCreatedAt"`;
 
 export class CatalogueError extends Error {
   constructor({ status, code, title, errors }) {
@@ -108,7 +110,7 @@ function parsePageControls(query = {}) {
 }
 
 function encodeCursor(listing) {
-  return Buffer.from(JSON.stringify({ createdAt: listing.createdAt, id: listing.id })).toString("base64url");
+  return Buffer.from(JSON.stringify({ createdAt: listing.cursorCreatedAt, id: listing.id })).toString("base64url");
 }
 
 export function createCatalogueService({ database } = {}) {
@@ -120,10 +122,11 @@ export function createCatalogueService({ database } = {}) {
       const { shopId } = params;
       if (!validId(shopId)) throw inaccessibleListing();
       const { pageSize, cursor } = parsePageControls(query);
-      const result = await database.query(`SELECT ${LISTING_COLUMNS} FROM listings AS l JOIN shops AS s ON s.id = l.shop_id WHERE l.shop_id = $1 AND s.owner_user_id = $2 AND ($3::timestamptz IS NULL OR l.created_at < $3 OR (l.created_at = $3 AND l.id > $4::uuid)) ORDER BY l.created_at DESC, l.id LIMIT $5`, [shopId, actor.userId, cursor?.createdAt ?? null, cursor?.id ?? null, pageSize + 1]);
+      const result = await database.query(`SELECT ${LISTING_COLUMNS}, ${LISTING_CURSOR_TIMESTAMP} FROM listings AS l JOIN shops AS s ON s.id = l.shop_id WHERE l.shop_id = $1 AND s.owner_user_id = $2 AND ($3::timestamptz IS NULL OR l.created_at < $3 OR (l.created_at = $3 AND l.id > $4::uuid)) ORDER BY l.created_at DESC, l.id LIMIT $5`, [shopId, actor.userId, cursor?.createdAt ?? null, cursor?.id ?? null, pageSize + 1]);
       const hasNextPage = result.rows.length > pageSize;
-      const data = hasNextPage ? result.rows.slice(0, pageSize) : result.rows;
-      return { data, page: { pageSize, ...(hasNextPage ? { nextCursor: encodeCursor(data.at(-1)) } : {}) } };
+      const pageRows = hasNextPage ? result.rows.slice(0, pageSize) : result.rows;
+      const data = pageRows.map(({ cursorCreatedAt, ...listing }) => listing);
+      return { data, page: { pageSize, ...(hasNextPage ? { nextCursor: encodeCursor(pageRows.at(-1)) } : {}) } };
     },
     async getSellerListing({ actor, params }) {
       requireSeller(actor);

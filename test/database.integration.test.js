@@ -427,16 +427,31 @@ async function assertCatalogueOwnershipHttp(client) {
     const second = await create({ ...firstInput, slug: "pear-crate", title: "Pear Crate" });
     assert.equal(second.status, 201);
     const secondListing = await second.json();
-    await client.query("UPDATE listings SET created_at = '2026-12-16T00:00:00.000Z' WHERE id = ANY($1::uuid[])", [[firstListing.id, secondListing.id]]);
+    const third = await create({ ...firstInput, slug: "plum-crate", title: "Plum Crate" });
+    assert.equal(third.status, 201);
+    const thirdListing = await third.json();
+    await client.query(
+      `UPDATE listings AS l SET created_at = timestamps.created_at
+       FROM (VALUES ($1::uuid, '2026-12-16T00:00:00.000100Z'::timestamptz),
+                    ($2::uuid, '2026-12-16T00:00:00.000200Z'::timestamptz),
+                    ($3::uuid, '2026-12-16T00:00:00.000300Z'::timestamptz))
+         AS timestamps(id, created_at)
+       WHERE l.id = timestamps.id`,
+      [firstListing.id, secondListing.id, thirdListing.id],
+    );
     const sellerList = await fetch(`${listingsUrl}?pageSize=1`, { headers: headersFor(sellerA) });
     assert.equal(sellerList.status, 200);
     const firstPage = await sellerList.json();
-    assert.deepEqual(firstPage.data.map((listing) => listing.id), [[firstListing.id, secondListing.id].sort()[0]]);
+    assert.deepEqual(firstPage.data.map((listing) => listing.id), [thirdListing.id]);
     assert.equal(firstPage.page.pageSize, 1);
     assert.ok(firstPage.page.nextCursor);
     const secondPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(firstPage.page.nextCursor)}`, { headers: headersFor(sellerA) });
     assert.equal(secondPage.status, 200);
-    assert.deepEqual((await secondPage.json()).data.map((listing) => listing.id), [[firstListing.id, secondListing.id].sort()[1]]);
+    const secondPageBody = await secondPage.json();
+    assert.deepEqual(secondPageBody.data.map((listing) => listing.id), [secondListing.id]);
+    const thirdPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(secondPageBody.page.nextCursor)}`, { headers: headersFor(sellerA) });
+    assert.equal(thirdPage.status, 200);
+    assert.deepEqual((await thirdPage.json()).data.map((listing) => listing.id), [firstListing.id]);
     const detailUrl = `${listingsUrl}/${firstListing.id}`;
     assert.equal((await (await fetch(detailUrl, { headers: headersFor(sellerA) })).json()).id, firstListing.id);
     const update = await fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerA, "application/merge-patch+json"), body: JSON.stringify({ title: "Orchard Apple Crate" }) });
@@ -460,7 +475,7 @@ async function assertCatalogueOwnershipHttp(client) {
     assert.equal(invalidBody.status, 422);
     assert.equal(invalidBody.title, "Validation failed");
     assert.ok(Array.isArray(invalidBody.errors));
-    assert.equal((await client.query("SELECT count(*)::int AS count FROM listings WHERE shop_id = $1", [shopA])).rows[0].count, 2);
+    assert.equal((await client.query("SELECT count(*)::int AS count FROM listings WHERE shop_id = $1", [shopA])).rows[0].count, 3);
     const duplicate = await create(firstInput);
     assert.equal(duplicate.status, 409);
     assert.deepEqual(await duplicate.json(), { type: "about:blank", title: "Listing slug unavailable", status: 409, code: "LISTING_SLUG_UNAVAILABLE" });
