@@ -184,7 +184,7 @@ paths:
       tags: [Shops]
       operationId: listMyShops
       summary: List shops owned by the authenticated seller
-      description: Returns only shops whose authoritative owner_user_id matches the verified actor.
+      description: Requires a verified seller bearer token. Returns only shops whose server-controlled owner_user_id matches the verified actor; administrators do not use this seller operation.
       responses:
         '200':
           description: Shops owned by the authenticated seller.
@@ -197,12 +197,16 @@ paths:
                   data:
                     type: array
                     items: {$ref: '#/components/schemas/Shop'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
     post:
       tags: [Shops]
       operationId: createSellerShop
       summary: Create a shop for the authenticated seller
-      description: Requires the seller role, which is granted through the approved seller onboarding process. The owner is always the verified actor; client-supplied ownership and lifecycle fields are rejected.
+      description: Requires a verified seller bearer token, normally granted after approved onboarding. The owner is set from the authenticated actor. Ownership, identifier, status, and timestamp fields are server-controlled and are not accepted from clients.
       requestBody:
         required: true
         content:
@@ -220,7 +224,14 @@ paths:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
               example: {type: 'about:blank', title: Shop slug unavailable, status: 409, code: SHOP_SLUG_UNAVAILABLE}
-        '422': {$ref: '#/components/responses/Problem'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/ContentTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}:
@@ -230,19 +241,24 @@ paths:
       tags: [Shops]
       operationId: getSellerShop
       summary: Get a shop owned by the authenticated seller
-      description: Missing shops and shops owned by another actor share the same 404 response.
+      description: Requires a verified seller bearer token. The read is scoped by both shopId and the authenticated owner. Missing and foreign-owned shops share the same 404 response; administrators cannot use this seller route.
       responses:
         '200':
           description: Seller shop.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Shop'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
     patch:
       tags: [Shops]
       operationId: updateSellerShop
       summary: Update an active shop owned by the authenticated seller
-      description: Ownership and active status are checked in the same conditional update. Only name and slug are editable; lifecycle changes are not exposed through seller routes.
+      description: Requires a verified seller bearer token. Ownership and active status are checked in the same conditional update. Only name and slug are editable; owner, identifier, lifecycle status, and timestamps are server-controlled. A missing, foreign-owned, or inactive shop returns the same 404 response.
       requestBody:
         required: true
         content:
@@ -254,18 +270,21 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Shop'}
-        '404':
-          description: The shop is missing, inaccessible, or not active.
-          content:
-            application/problem+json:
-              schema: {$ref: '#/components/schemas/Problem'}
-              example: {type: 'about:blank', title: Not found, status: 404, code: NOT_FOUND}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '409':
           description: The requested shop slug is already in use.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
-        '422': {$ref: '#/components/responses/Problem'}
+              example: {type: 'about:blank', title: Shop slug unavailable, status: 409, code: SHOP_SLUG_UNAVAILABLE}
+        '413': {$ref: '#/components/responses/ContentTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings:
@@ -275,7 +294,12 @@ paths:
       tags: [Listings]
       operationId: listSellerListings
       summary: List listings in an owned shop
+      description: Requires a verified seller bearer token and ownership of shopId. Includes every lifecycle state unless status is supplied; orders deterministically by createdAt ascending, then id ascending. The opaque cursor is bound to the shop and filter.
       parameters:
+        - name: status
+          in: query
+          description: Filter by lifecycle state; omitted returns all states, including removed.
+          schema: {type: string, enum: [draft, published, paused, removed]}
         - {$ref: '#/components/parameters/PageSize'}
         - {$ref: '#/components/parameters/Cursor'}
       responses:
@@ -284,11 +308,18 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/SellerListingPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
     post:
       tags: [Listings]
       operationId: createListing
-      summary: Create a draft listing
+      summary: Create a draft listing in an owned shop
+      description: Requires a verified seller bearer token and shop ownership. The path shopId is authoritative; clients cannot set listing id, shopId, status, availability, inventory, or timestamps.
       requestBody:
         required: true
         content:
@@ -300,6 +331,21 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Listing'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: A listing with the same slug already exists in this shop.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Conflict, status: 409, code: LISTING_SLUG_UNAVAILABLE}
+        '413': {$ref: '#/components/responses/ContentTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings/{listingId}:
@@ -310,18 +356,24 @@ paths:
       tags: [Listings]
       operationId: getSellerListing
       summary: Get a listing in an owned shop
+      description: Requires a verified seller bearer token and ownership of shopId. A missing listing, foreign shop, or listing whose actual shopId differs from the path returns the same 404.
       responses:
         '200':
           description: Listing details for the authorized seller.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Listing'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
     patch:
       tags: [Listings]
       operationId: updateListing
       summary: Update editable listing details
-      description: Listing identity and shop ownership cannot be changed here.
+      description: Requires a verified seller bearer token and ownership of shopId. Only slug, title, description, unitPrice, and currency are editable. Listing id, shopId, status, availability, inventory, and timestamps are server-controlled; a parent/child shop mismatch is hidden as 404.
       requestBody:
         required: true
         content:
@@ -333,6 +385,41 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Listing'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: The updated slug conflicts with another listing in the shop.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Conflict, status: 409, code: LISTING_SLUG_UNAVAILABLE}
+        '413': {$ref: '#/components/responses/ContentTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Listings]
+      operationId: archiveListing
+      summary: Remove a listing from future sale
+      description: "Requires a verified seller bearer token and ownership of shopId. This is a soft archive, not physical deletion: status becomes removed, existing order snapshots remain intact, and the listing is no longer visible publicly or eligible for new orders. Removed is terminal and repeated deletion returns 204."
+      responses:
+        '204':
+          description: Listing archived or already removed; no response body.
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: The listing cannot be removed in its current state.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Conflict, status: 409, code: LISTING_STATE_CONFLICT}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings/{listingId}/publication:
@@ -343,7 +430,7 @@ paths:
       tags: [Listings]
       operationId: changeListingPublication
       summary: Publish or pause an owned listing
-      description: Publishing requires an active shop and valid listing.
+      description: Requires a verified seller bearer token and ownership of shopId. publish moves a draft or paused listing to published; pause hides a published listing but preserves it for editing. A published out-of-stock listing remains visible with out_of_stock availability but cannot be purchased. Publishing requires an active shop; removed listings are terminal.
       requestBody:
         required: true
         content:
@@ -360,6 +447,15 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Listing'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/ResourceConflict'}
+        '413': {$ref: '#/components/responses/ContentTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings/{listingId}/inventory:
@@ -405,7 +501,7 @@ paths:
       tags: [Listings]
       operationId: browseListings
       summary: Browse published listings
-      description: Anonymous. Price filters/sorts require currency; cursors are bound to the original filters and sort.
+      description: Anonymous. Returns only published listings from active shops; paused, draft, and removed listings are not visible. Price filters/sorts require currency; cursors are bound to the original filters and sort. Results use deterministic ordering with listing id as a tie-breaker.
       security: []
       parameters:
         - name: shopId
@@ -418,9 +514,11 @@ paths:
           schema: {type: string, minLength: 1, maxLength: 100}
         - name: minPrice
           in: query
+          description: Inclusive minimum price; currency is required with either price bound.
           schema: {$ref: '#/components/schemas/Price'}
         - name: maxPrice
           in: query
+          description: Inclusive maximum price; cannot be lower than minPrice.
           schema: {$ref: '#/components/schemas/Price'}
         - name: currency
           in: query
@@ -428,16 +526,19 @@ paths:
           schema: {type: string, pattern: '^[A-Z]{3}$'}
         - name: sort
           in: query
-          description: Price sorts use listing ID as a stable tie-breaker.
+          description: Defaults to newest (createdAt descending, id descending); price sorts use id ascending as a stable tie-breaker.
           schema: {type: string, enum: [newest, price_asc, price_desc], default: newest}
         - {$ref: '#/components/parameters/PageSize'}
         - {$ref: '#/components/parameters/Cursor'}
       responses:
         '200':
-          description: A page of currently published listings.
+          description: A page of currently published listings, limited to pageSize (default 20, maximum 100). nextCursor is omitted when no page remains.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ListingPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/listings/{listingId}:
@@ -454,6 +555,9 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PublicListing'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/shops/{shopId}:
@@ -675,12 +779,12 @@ components:
     PageSize:
       name: pageSize
       in: query
-      description: Results per page; defaults to 20.
+      description: Results per page; defaults to 20 and is bounded from 1 through 100.
       schema: {type: integer, minimum: 1, maximum: 100, default: 20}
     Cursor:
       name: cursor
       in: query
-      description: Opaque next-page token; omit for the first page.
+      description: Opaque next-page token; omit for the first page. Cursors are bound to the query filters, authorized shop, ordering, and page size; malformed or mismatched cursors return 400 INVALID_REQUEST.
       schema: {type: string, minLength: 1, maxLength: 512}
     IdempotencyKey:
       name: Idempotency-Key
@@ -771,21 +875,29 @@ components:
       type: object
       additionalProperties: false
       required: [name, slug]
+      description: Seller-provided public profile fields only. Owner, id, status, and timestamps are assigned by the server.
       properties:
-        name: {type: string, minLength: 1, maxLength: 120}
-        slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 80}
+        name: {type: string, minLength: 1, maxLength: 120, description: Trimmed, non-empty printable shop name.}
+        slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 80, description: Unique lowercase URL slug.}
     UpdateShopRequest:
       type: object
       additionalProperties: false
       minProperties: 1
+      description: At least one editable field is required. Ownership, id, status, and timestamps are server-controlled and are not accepted.
       properties:
-        name: {type: string, minLength: 1, maxLength: 120}
-        slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 80}
+        name: {type: string, minLength: 1, maxLength: 120, description: Trimmed, non-empty printable shop name.}
+        slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 80, description: Unique lowercase URL slug.}
     Shop:
       type: object
       additionalProperties: false
       required: [id, name, slug, status, createdAt]
-      properties: {id: {type: string, format: uuid}, name: {type: string}, slug: {type: string}, status: {type: string, enum: [pending, active, suspended, closed]}, createdAt: {type: string, format: date-time}}
+      description: owner_user_id is assigned from the authenticated actor and deliberately not exposed in this representation.
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        name: {type: string}
+        slug: {type: string}
+        status: {type: string, enum: [pending, active, suspended, closed], readOnly: true}
+        createdAt: {type: string, format: date-time, readOnly: true}
     PublicShop:
       type: object
       additionalProperties: false
@@ -837,6 +949,7 @@ components:
       type: object
       additionalProperties: false
       required: [slug, title, description, unitPrice, currency]
+      description: Seller-editable fields only. id, shopId, status, availability, inventory, and timestamps are assigned or derived by the server.
       properties:
         slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 120}
         title: {type: string, minLength: 1, maxLength: 140}
@@ -847,6 +960,7 @@ components:
       type: object
       additionalProperties: false
       minProperties: 1
+      description: At least one editable field is required. id, shopId, status, availability, inventory, and timestamps are server-controlled and cannot be changed here.
       properties:
         slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 120}
         title: {type: string, minLength: 1, maxLength: 140}
@@ -857,21 +971,27 @@ components:
       type: object
       additionalProperties: false
       required: [id, shopId, slug, title, description, unitPrice, currency, status, createdAt, updatedAt]
+      description: Seller response. id, shopId, status, availability, inventory, and timestamps are server-controlled; shopId is the verified parent shop.
       properties:
-        id: {type: string, format: uuid}
-        shopId: {type: string, format: uuid}
+        id: {type: string, format: uuid, readOnly: true}
+        shopId: {type: string, format: uuid, readOnly: true}
         slug: {type: string}
         title: {type: string}
         description: {type: string}
         unitPrice: {$ref: '#/components/schemas/Price'}
         currency: {type: string, pattern: '^[A-Z]{3}$'}
-        status: {type: string, enum: [draft, published, paused, removed]}
+        status:
+          type: string
+          enum: [draft, published, paused, removed]
+          readOnly: true
+          description: draft is private; published is publicly visible; paused is hidden but editable; removed is a terminal archive unavailable for new sales.
         availability:
           type: string
           description: Present when inventory exists; public clients never receive exact stock counts.
           enum: [in_stock, out_of_stock]
-        createdAt: {type: string, format: date-time}
-        updatedAt: {type: string, format: date-time}
+          readOnly: true
+        createdAt: {type: string, format: date-time, readOnly: true}
+        updatedAt: {type: string, format: date-time, readOnly: true}
     PublicListing:
       allOf:
         - {$ref: '#/components/schemas/Listing'}
@@ -1066,6 +1186,73 @@ components:
             status: 409
             code: ORDER_STATE_CONFLICT
             detail: The requested transition is not permitted from the current state.
+    Unauthenticated:
+      description: Missing, invalid, expired, or inactive bearer credentials.
+      headers:
+        WWW-Authenticate:
+          schema: {type: string, const: Bearer}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example: {type: 'about:blank', title: Authentication required, status: 401, code: UNAUTHENTICATED}
+    Forbidden:
+      description: The authenticated actor lacks the required seller capability; business services additionally verify shop ownership.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example: {type: 'about:blank', title: Forbidden, status: 403, code: FORBIDDEN}
+    NotFound:
+      description: Resource is missing or outside the caller's authorized shop scope; both cases use the same response to prevent enumeration.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example: {type: 'about:blank', title: Not found, status: 404, code: NOT_FOUND}
+    InvalidRequest:
+      description: Malformed JSON, invalid path/query/cursor syntax, or unsupported request structure.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example: {type: 'about:blank', title: Invalid request, status: 400, code: INVALID_REQUEST}
+    ContentTooLarge:
+      description: Request body exceeds the configured 64 KiB limit.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example: {type: 'about:blank', title: Content too large, status: 413, code: CONTENT_TOO_LARGE}
+    UnsupportedMediaType:
+      description: Unsupported content type or content encoding.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example: {type: 'about:blank', title: Unsupported media type, status: 415, code: UNSUPPORTED_MEDIA_TYPE}
+    ValidationFailed:
+      description: Valid JSON whose fields fail request-schema or domain validation.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example: {type: 'about:blank', title: Validation failed, status: 422, code: VALIDATION_FAILED}
+    ResourceConflict:
+      description: Listing state does not permit the requested lifecycle action.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            listingState:
+              value: {type: 'about:blank', title: Conflict, status: 409, code: LISTING_STATE_CONFLICT}
+            listingSlug:
+              value: {type: 'about:blank', title: Conflict, status: 409, code: LISTING_SLUG_UNAVAILABLE}
+    InternalError:
+      description: Unexpected persistence or application failure; response contains no internal diagnostics.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example: {type: 'about:blank', title: Internal error, status: 500, code: INTERNAL_ERROR}
+    TemporarilyUnavailable:
+      description: Required persistence dependency is unavailable.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example: {type: 'about:blank', title: Service temporarily unavailable, status: 503, code: TEMPORARILY_UNAVAILABLE}
     FulfilmentValidation:
       description: Order input is valid JSON but cannot be fulfilled as requested.
       content:
