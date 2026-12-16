@@ -462,16 +462,18 @@ async function assertCatalogueOwnershipHttp(client) {
     const thirdPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(secondPageBody.page.nextCursor)}`, { headers: headersFor(sellerA) });
     assert.equal(thirdPage.status, 200);
     assert.deepEqual((await thirdPage.json()).data.map((listing) => listing.id), [firstListing.id]);
-    const impossibleCursor = Buffer.from(JSON.stringify({ createdAt: "2026-02-30T00:00:00.000000Z", id: thirdListing.id })).toString("base64url");
-    const invalidCursor = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(impossibleCursor)}`, { headers: headersFor(sellerA) });
-    assert.equal(invalidCursor.status, 422);
-    assert.equal(invalidCursor.headers.get("content-type"), "application/problem+json; charset=utf-8");
-    const cursorProblem = await invalidCursor.json();
-    assert.equal(cursorProblem.type, "about:blank");
-    assert.equal(cursorProblem.title, "Validation failed");
-    assert.equal(cursorProblem.status, 422);
-    assert.equal(cursorProblem.code, "VALIDATION_FAILED");
-    assert.deepEqual(cursorProblem.errors, [{ code: "INVALID_PAGE_CONTROL", message: "Cursor is invalid.", pointer: "/query/cursor" }]);
+    for (const createdAt of ["2026-02-30T00:00:00.000000Z", "0000-01-01T00:00:00.000000Z"]) {
+      const invalidCursorToken = Buffer.from(JSON.stringify({ createdAt, id: thirdListing.id })).toString("base64url");
+      const invalidCursor = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(invalidCursorToken)}`, { headers: headersFor(sellerA) });
+      assert.equal(invalidCursor.status, 422);
+      assert.equal(invalidCursor.headers.get("content-type"), "application/problem+json; charset=utf-8");
+      const cursorProblem = await invalidCursor.json();
+      assert.equal(cursorProblem.type, "about:blank");
+      assert.equal(cursorProblem.title, "Validation failed");
+      assert.equal(cursorProblem.status, 422);
+      assert.equal(cursorProblem.code, "VALIDATION_FAILED");
+      assert.deepEqual(cursorProblem.errors, [{ code: "INVALID_PAGE_CONTROL", message: "Cursor is invalid.", pointer: "/query/cursor" }]);
+    }
     const detailUrl = `${listingsUrl}/${firstListing.id}`;
     assert.equal((await (await fetch(detailUrl, { headers: headersFor(sellerA) })).json()).id, firstListing.id);
     const update = await fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerA, "application/merge-patch+json"), body: JSON.stringify({ title: "Orchard Apple Crate" }) });
