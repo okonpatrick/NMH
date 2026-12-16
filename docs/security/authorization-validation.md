@@ -1,10 +1,12 @@
 # Authorization and validation matrix
 
+The identity, authentication, and authorization decisions are recorded in [ADR 0007](../adr/0007-local-identity-api.md), [ADR 0005](../adr/0005-authentication-and-identity.md) (superseded), and [ADR 0006](../adr/0006-authorization-and-ownership.md). This document expands those decisions into the `/v1` request and validation policy. The HTTP boundary validates bearer credentials and broad role capabilities; each owning service must still implement resource ownership checks before protected business data or mutations are enabled.
+
 This is the implementation policy for the `/v1` contract in [the API specification](../api/openapi.yaml), consistent with the [modular domain boundaries](../../MARKETPLACE-DOMAIN.md) and [relational model](../data-model.md). Apply the rules on every request, not just when rendering the client UI. A valid login proves actor identity; it does not prove access to a particular shop, listing, inventory record, order, or notification.
 
 ## Authorization decision sequence
 
-1. For protected routes, validate the external OpenID Connect access token (signature, issuer, audience, expiry) and derive an immutable actor ID and granted roles. Never accept actor IDs or roles supplied in the request body, query, or headers other than the verified bearer token.
+1. For protected routes, validate the locally issued HS256 access token (algorithm, signature, expected issuer and audience, issue/expiry times) using the configured signing secret, then resolve the token subject to an active user and current roles through Identity. Derive an immutable actor context. Never accept actor IDs or roles supplied in the request body, query, or headers other than the verified bearer token.
 2. Deny suspended/closed accounts and roles that are not allowed for the action. Administrator access is a separate, explicitly granted role; seller/customer roles do not imply administrator access.
 3. Load the target resource through its owning module and check the actor-to-resource relationship there before mutation or returning private data. For nested paths, verify every supplied parent ID matches the actual child relationship.
 4. Only then validate domain state and execute the operation. Recheck mutable state (shop status, order status, stock) within the same transaction or conditional write that commits the change.
@@ -20,7 +22,7 @@ This is the implementation policy for the `/v1` contract in [the API specificati
 | Shops: submit/read own onboarding application | Allow own application | Allow own application | Deny; administrator review is a separate operation |
 | Shops: review a seller application | Deny | Deny; may read only own application status | Allow via `GET /v1/admin/shop-applications/{applicationId}` when application exists; review is read-only and records reviewer and timestamp |
 | Shops: approve or reject a seller application | Deny | Deny; applicant cannot decide own application | Allow via `POST /v1/admin/shop-applications/{applicationId}/decision` only while status is `pending`; require explicit `decision` (`approve` or `reject`) and non-empty reason (1–500 chars). Approve creates/activates the shop, records its owner, and grants the seller role through the owning Identity/Shops services; reject leaves no active shop and preserves the application and decision history. |
-| Shops: read/manage seller shop | Deny private management | Allow only where `shop.owner_user_id = actor.id`; manage profile only while shop is active (a pending shop may only be read) | Allow for an explicit support/moderation action; record actor and reason |
+| Shops: read/manage seller shop | Deny private management | Create only with the verified actor as owner; read only where `shop.owner_user_id = actor.id`; update only active owned shops through an owner-scoped write | Deny seller-profile routes; administrator application review and decisions use their separate named routes |
 | Listings: browse/read published listing | Allow published listings only | Allow public listings; drafts/details only for an owned shop | Allow; moderation uses Catalogue-owned operation |
 | Listings: create, edit, publish, pause, remove | Deny | Allow only when listing's `shop_id` is the requested shop AND that shop's owner is actor; shop must be active to publish | Allow only via explicit moderation operation; do not impersonate seller ownership |
 | Inventory: read exact on-hand/reserved values | Deny; public catalogue exposes availability only | Allow only when listing belongs to a shop owned by actor | Allow only via explicit audited support operation |
@@ -33,7 +35,7 @@ This is the implementation policy for the `/v1` contract in [the API specificati
 
 ### Required ownership checks for seller mutations
 
-- **Shop:** compare the authenticated actor to the authoritative `shops.owner_user_id` for the requested `shopId`. Do not trust a seller ID in the payload. Onboarding approval and account role are separate checks; an approved shop must still be active for normal mutations.
+- **Shop:** compare the authenticated actor to the authoritative `shops.owner_user_id` for the requested `shopId`. Do not trust a seller ID in the payload. Shop creation sets owner and owner membership from the verified actor in one transaction. Read uses the shop ID and owner ID in the same query; update uses both in the conditional `UPDATE` and requires active status, so there is no separate ownership lookup and unscoped mutation.
 - **Listing:** resolve the listing and verify both `listing.shop_id = path.shopId` and `shops.owner_user_id = actor.id`. Do not authorize using only the supplied listing ID, a client-supplied shop ID, or a seller role claim.
 - **Inventory:** resolve Inventory's listing, then verify the listing's shop and shop owner as above. Only Inventory may apply quantity changes; reject adjustment if resulting on-hand would be negative or below reserved quantity.
 - **Fulfilment/order:** resolve the order's actual `shop_id`, verify its owner equals actor, then validate the requested transition against the current persisted status. Never trust a client-supplied `shopId`, order owner, previous status, or `fromStatus`; perform the check and state update atomically.
@@ -67,8 +69,8 @@ Reject malformed JSON/encoding with `400 INVALID_REQUEST`; reject a validly pars
 
 ## Credential, configuration, privacy, and abuse controls
 
-- **Environment configuration:** load issuer, audience, API origins, database connection, and rate-limit settings from deployment environment or a secret manager. Commit only non-secret examples/placeholders; `.env*` is ignored apart from approved example templates. Fail startup if required configuration is absent or invalid; never log secret values.
-- **Credential handling:** authentication remains with the external OIDC provider. Validate bearer tokens cryptographically and never accept tokens in query strings or URLs. Do not log, persist, or echo access/refresh tokens, passwords, payment credentials, or authorization headers. Payment credentials/capture remain out of scope.
+- **Environment configuration:** load `AUTH_TOKEN_SECRET`, database connection, and rate-limit settings from deployment environment or a secret manager. The signing secret must contain at least 32 bytes. Commit only non-secret examples/placeholders; `.env*` is ignored apart from approved example templates. Fail startup if required configuration is absent or invalid; never log secret values.
+- **Credential handling:** Identity stores only per-user scrypt-derived password hashes; public registration grants only the customer role. Sign-in issues a 15-minute HS256 access token and no refresh token. Validate bearer tokens cryptographically on protected routes and never accept tokens in query strings or URLs. Do not log, persist, or echo access tokens, password hashes, passwords, signing keys, payment credentials, or authorization headers. Unknown and suspended accounts share the same sign-in failure response as incorrect passwords. Payment credentials/capture remain out of scope.
 - **Log redaction:** use an allowlist of structured fields. Redact `Authorization`, cookies, tokens, idempotency keys, recipient phone, delivery address/instructions, email, and full request/response bodies. Log actor/resource IDs only where operationally needed, with access control and retention limits. Return opaque correlation IDs and stable problem codes, not SQL, stack traces, token claims, or provider errors.
 - **Request size:** enforce the 64 KiB body limit at the HTTP edge and application parser; reject excess with `413 CONTENT_TOO_LARGE` using the standard problem body. Limit header length and JSON nesting; reject unsupported content encoding unless explicitly enabled.
 - **Rate limits:** apply shared per-IP limits to anonymous catalogue reads and stricter per-actor limits to authentication-adjacent and write routes; enforce concurrency/attempt limits for order submission and inventory adjustments. Begin with configurable token buckets: anonymous reads 60 requests/minute/IP, authenticated reads 120/minute/actor, and mutations 30/minute/actor, with stricter limits for repeated failed attempts. Return `429 RATE_LIMITED` with `Retry-After`; do not rely on an in-memory per-process counter once multiple instances run. Tune using observed traffic and protect the backing store from distributed abuse.
@@ -79,7 +81,7 @@ Reject malformed JSON/encoding with `400 INVALID_REQUEST`; reject a validly pars
 | HTTP status | Stable code | Use |
 | --- | --- | --- |
 | `400` | `INVALID_REQUEST` | Malformed JSON, invalid identifier syntax, unsupported content type, or missing required header. |
-| `401` | `UNAUTHENTICATED` | Missing, invalid, expired, wrong-issuer, or wrong-audience token. |
+| `401` | `UNAUTHENTICATED` | Missing, invalid, expired, wrong-issuer, or wrong-audience token on a protected route; sign-in uses the separate stable `INVALID_CREDENTIALS` response. |
 | `403` | `FORBIDDEN` | Authenticated actor lacks the required role for this action. |
 | `404` | `NOT_FOUND` | Resource absent or intentionally hidden because it is outside actor scope. |
 | `409` | Domain code | Idempotency key reused, stock race, uniqueness conflict, or state transition conflict. |

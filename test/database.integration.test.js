@@ -1,12 +1,36 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import pg from "pg";
 import { test } from "node:test";
 import { applyMigrations, getMigrationStatus } from "../scripts/database.js";
 import { seedLocalMarketplace } from "../scripts/seed.js";
+import { loadConfig } from "../src/config.js";
+import { createApplication, createModuleServices } from "../src/server.js";
 
 const { Pool } = pg;
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+
+function createTestAccessToken(userId, tokenSecret) {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString(
+    "base64url",
+  );
+  const payload = Buffer.from(
+    JSON.stringify({
+      iss: "neighbourhood-market-hub",
+      aud: "neighbourhood-market-hub-api",
+      sub: userId,
+      iat: nowSeconds,
+      exp: nowSeconds + 900,
+    }),
+  ).toString("base64url");
+  const signingInput = `${header}.${payload}`;
+  const signature = createHmac("sha256", tokenSecret)
+    .update(signingInput)
+    .digest("base64url");
+  return `${signingInput}.${signature}`;
+}
 
 async function assertConstraintViolation(client, constraint, operation) {
   await client.query("SAVEPOINT constraint_probe");
@@ -20,6 +44,466 @@ async function assertConstraintViolation(client, constraint, operation) {
   await client.query("RELEASE SAVEPOINT constraint_probe");
   assert.ok(failure, `Expected ${constraint} to reject the write.`);
   assert.equal(failure.constraint, constraint);
+}
+
+async function assertIdentityRegistrationSignIn(client) {
+  const authTokenSecret = "postgres-integration-test-signing-secret";
+  const config = loadConfig({ APP_ENV: "test", AUTH_TOKEN_SECRET: authTokenSecret });
+  const database = {
+    connect: async () => ({
+      query: (sql, values) => client.query(sql, values),
+      release() {},
+    }),
+    query: (sql, values) => client.query(sql, values),
+  };
+  const events = [];
+  const server = createApplication({
+    config,
+    database,
+    modules: createModuleServices({ database, authTokenSecret }),
+    logger: { info() {}, warn(event) { events.push(event); }, error() {} },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+
+  const email = `identity-${randomUUID()}@example.test`;
+  const password = "postgres integration customer password";
+  const endpoint = `http://127.0.0.1:${server.address().port}/v1/identity`;
+  try {
+    const registration = await fetch(`${endpoint}/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ displayName: "Integration Customer", email, password }),
+    });
+    assert.equal(registration.status, 201);
+    const registrationBody = await registration.json();
+    assert.deepEqual(registrationBody.user, {
+      id: registrationBody.user.id,
+      email,
+      displayName: "Integration Customer",
+      roles: ["customer"],
+    });
+    assert.equal(JSON.stringify(registrationBody).includes(password), false);
+
+    const storedUser = await client.query(
+      `SELECT users.status, credentials.password_hash
+       FROM users
+       JOIN user_credentials AS credentials ON credentials.user_id = users.id
+       WHERE users.id = $1`,
+      [registrationBody.user.id],
+    );
+    assert.equal(storedUser.rows[0].status, "active");
+    assert.match(storedUser.rows[0].password_hash, /^scrypt\$32768\$8\$1\$/);
+    assert.notEqual(storedUser.rows[0].password_hash, password);
+
+    const signIn = await fetch(`${endpoint}/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    assert.equal(signIn.status, 200);
+    const signInBody = await signIn.json();
+    assert.equal(signInBody.tokenType, "Bearer");
+    assert.equal(signInBody.expiresIn, 900);
+    assert.deepEqual(signInBody.user, registrationBody.user);
+    assert.equal(typeof signInBody.accessToken, "string");
+    assert.equal(JSON.stringify(signInBody).includes(password), false);
+
+    const currentUser = await fetch(
+      `http://127.0.0.1:${server.address().port}/v1/me`,
+      { headers: { authorization: `Bearer ${signInBody.accessToken}` } },
+    );
+    assert.equal(currentUser.status, 200);
+    assert.deepEqual(await currentUser.json(), {
+      id: registrationBody.user.id,
+      roles: ["customer"],
+    });
+
+    await client.query(
+      "INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'seller')",
+      [registrationBody.user.id],
+    );
+    const sellerToken = signInBody.accessToken;
+    const shopsEndpoint = `http://127.0.0.1:${server.address().port}/v1/seller/shops`;
+    const createShop = await fetch(shopsEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Integration Shop", slug: `integration-${randomUUID()}` }),
+    });
+    assert.equal(createShop.status, 201);
+    const shop = await createShop.json();
+    assert.equal(shop.name, "Integration Shop");
+    assert.equal(shop.status, "active");
+
+    const readShop = await fetch(`${shopsEndpoint}/${shop.id}`, {
+      headers: { authorization: `Bearer ${sellerToken}` },
+    });
+    assert.equal(readShop.status, 200);
+    assert.deepEqual(await readShop.json(), shop);
+
+    const updateShop = await fetch(`${shopsEndpoint}/${shop.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Updated Integration Shop" }),
+    });
+    assert.equal(updateShop.status, 200);
+    assert.equal((await updateShop.json()).name, "Updated Integration Shop");
+
+    const adminId = randomUUID();
+    await client.query(
+      `INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Integration Admin')`,
+      [adminId, `admin-${adminId}@example.test`],
+    );
+    await client.query(
+      "INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'administrator')",
+      [adminId],
+    );
+    const adminToken = createTestAccessToken(adminId, authTokenSecret);
+    const applicationEndpoint =
+      `http://127.0.0.1:${server.address().port}/v1/seller/shop-applications`;
+    const applicationResponse = await fetch(applicationEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Approved Integration Shop",
+        slug: `approved-${randomUUID()}`,
+        description: "Submitted through the seller application API.",
+      }),
+    });
+    assert.equal(applicationResponse.status, 201);
+    const application = await applicationResponse.json();
+    const adminApplicationUrl =
+      `http://127.0.0.1:${server.address().port}/v1/admin/shop-applications/${application.id}`;
+
+    const sellerReview = await fetch(adminApplicationUrl, {
+      headers: { authorization: `Bearer ${sellerToken}` },
+    });
+    assert.equal(sellerReview.status, 403);
+    const adminReview = await fetch(adminApplicationUrl, {
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(adminReview.status, 200);
+    const reviewed = await adminReview.json();
+    assert.equal(reviewed.reviewedByUserId, adminId);
+    assert.equal(reviewed.status, "pending");
+
+    const decisionUrl = `${adminApplicationUrl}/decision`;
+    const sellerDecision = await fetch(decisionUrl, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ decision: "approve", reason: "Seller cannot approve." }),
+    });
+    assert.equal(sellerDecision.status, 403);
+    const approval = await fetch(decisionUrl, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ decision: "approve", reason: "Verified integration applicant." }),
+    });
+    assert.equal(approval.status, 200);
+    const approvedApplication = await approval.json();
+    assert.equal(approvedApplication.status, "approved");
+    assert.ok(approvedApplication.shopId);
+    assert.deepEqual(
+      (await client.query(
+        `SELECT actor_user_id AS "actorUserId", action, reason, outcome
+         FROM shop_application_audit
+         WHERE application_id = $1
+         ORDER BY created_at, id`,
+        [application.id],
+      )).rows,
+      [
+        {
+          actorUserId: adminId,
+          action: "review",
+          reason: null,
+          outcome: "succeeded",
+        },
+        {
+          actorUserId: adminId,
+          action: "approve",
+          reason: "Verified integration applicant.",
+          outcome: "succeeded",
+        },
+      ],
+    );
+    const replayApproval = await fetch(decisionUrl, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ decision: "approve", reason: "A retry cannot replace the audit reason." }),
+    });
+    assert.equal(replayApproval.status, 200);
+    assert.equal(
+      (await client.query(
+        "SELECT count(*)::int AS count FROM shop_application_audit WHERE application_id = $1",
+        [application.id],
+      )).rows[0].count,
+      2,
+    );
+
+    const rejectionSubmission = await fetch(applicationEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Rejected Integration Shop",
+        slug: `rejected-${randomUUID()}`,
+        description: "Will be rejected without provisioning.",
+      }),
+    });
+    assert.equal(rejectionSubmission.status, 201);
+    const rejectedInput = await rejectionSubmission.json();
+    const rejection = await fetch(
+      `http://127.0.0.1:${server.address().port}/v1/admin/shop-applications/${rejectedInput.id}/decision`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ decision: "reject", reason: "Required details were missing." }),
+      },
+    );
+    assert.equal(rejection.status, 200);
+    assert.equal((await rejection.json()).status, "rejected");
+    assert.equal(
+      (await client.query(
+        "SELECT count(*)::int AS count FROM shops WHERE slug = $1",
+        [rejectedInput.slug],
+      )).rows[0].count,
+      0,
+    );
+
+    const failedApplicantId = randomUUID();
+    await client.query(
+      `INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Rollback Applicant')`,
+      [failedApplicantId, `rollback-${failedApplicantId}@example.test`],
+    );
+    await client.query(
+      "INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'customer')",
+      [failedApplicantId],
+    );
+    const failedApplicantToken = createTestAccessToken(failedApplicantId, authTokenSecret);
+    const failedSubmission = await fetch(applicationEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${failedApplicantToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Rollback Integration Shop",
+        slug: `rollback-${randomUUID()}`,
+        description: "Approval rollback fixture.",
+      }),
+    });
+    assert.equal(failedSubmission.status, 201);
+    const failedInput = await failedSubmission.json();
+    await client.query(`
+      CREATE FUNCTION fail_shop_membership_insert() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'simulated membership failure';
+      END;
+      $$
+    `);
+    await client.query(`
+      CREATE TRIGGER fail_shop_membership_insert
+      BEFORE INSERT ON shop_memberships
+      FOR EACH ROW EXECUTE FUNCTION fail_shop_membership_insert()
+    `);
+    const failedApproval = await fetch(
+      `http://127.0.0.1:${server.address().port}/v1/admin/shop-applications/${failedInput.id}/decision`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ decision: "approve", reason: "Trigger rollback test." }),
+      },
+    );
+    assert.equal(failedApproval.status, 500);
+    await client.query("DROP TRIGGER fail_shop_membership_insert ON shop_memberships");
+    await client.query("DROP FUNCTION fail_shop_membership_insert()");
+    const rollbackState = await client.query(
+      `SELECT application.status,
+              (SELECT count(*)::int FROM user_roles WHERE user_id = application.applicant_user_id AND role_code = 'seller') AS seller_roles,
+              (SELECT count(*)::int FROM shops WHERE slug = application.slug) AS shops,
+              (SELECT count(*)::int FROM shop_application_audit WHERE application_id = application.id) AS audit_events
+       FROM shop_applications AS application
+       WHERE application.id = $1`,
+      [failedInput.id],
+    );
+    assert.deepEqual(rollbackState.rows[0], {
+      status: "pending",
+      seller_roles: 0,
+      shops: 0,
+      audit_events: 0,
+    });
+
+    const otherSellerId = randomUUID();
+    await client.query(
+      "INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Other Seller')",
+      [otherSellerId, `other-${otherSellerId}@example.test`],
+    );
+    await client.query(
+      "INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'seller')",
+      [otherSellerId],
+    );
+    const otherSellerToken = createTestAccessToken(otherSellerId, authTokenSecret);
+    const foreignRead = await fetch(`${shopsEndpoint}/${shop.id}`, {
+      headers: { authorization: `Bearer ${otherSellerToken}` },
+    });
+    assert.equal(foreignRead.status, 404);
+    assert.equal((await foreignRead.json()).code, "NOT_FOUND");
+    const foreignUpdate = await fetch(`${shopsEndpoint}/${shop.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${otherSellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Unauthorized Change" }),
+    });
+    assert.equal(foreignUpdate.status, 404);
+    assert.equal((await foreignUpdate.json()).code, "NOT_FOUND");
+    const unchangedShop = await fetch(`${shopsEndpoint}/${shop.id}`, {
+      headers: { authorization: `Bearer ${sellerToken}` },
+    });
+    assert.equal((await unchangedShop.json()).name, "Updated Integration Shop");
+    assert.equal(
+      events.filter((event) => event.event === "shops.ownership_denied").length,
+      2,
+    );
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+}
+
+async function assertCatalogueOwnershipHttp(client) {
+  const authTokenSecret = "postgres-catalogue-integration-signing-secret";
+  const database = { connect: async () => ({ query: (sql, values) => client.query(sql, values), release() {} }), query: (sql, values) => client.query(sql, values) };
+  const server = createApplication({ config: loadConfig({ APP_ENV: "test", AUTH_TOKEN_SECRET: authTokenSecret }), database, modules: createModuleServices({ database, authTokenSecret }), logger: { info() {}, warn() {}, error() {} } });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const sellerA = randomUUID();
+  const sellerB = randomUUID();
+  const shopA = randomUUID();
+  const shopB = randomUUID();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const headersFor = (userId, contentType = "application/json") => ({ authorization: `Bearer ${createTestAccessToken(userId, authTokenSecret)}`, "content-type": contentType });
+  try {
+    await client.query(`INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Catalogue Seller A'), ($3, $4, 'Catalogue Seller B')`, [sellerA, `catalogue-a-${sellerA}@example.test`, sellerB, `catalogue-b-${sellerB}@example.test`]);
+    await client.query("INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'seller'), ($2, 'seller')", [sellerA, sellerB]);
+    await client.query(
+      `WITH new_shops AS (
+         INSERT INTO shops (id, owner_user_id, slug, name, status)
+         VALUES ($1, $2, $3, 'Catalogue Shop A', 'active'),
+                ($4, $5, $6, 'Catalogue Shop B', 'active')
+         RETURNING id, owner_user_id
+       )
+       INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+       SELECT id, owner_user_id, 'owner' FROM new_shops`,
+      [shopA, sellerA, `catalogue-a-${shopA}`, shopB, sellerB, `catalogue-b-${shopB}`],
+    );
+    const listingsUrl = `${baseUrl}/v1/seller/shops/${shopA}/listings`;
+    const create = async (body) => fetch(listingsUrl, { method: "POST", headers: headersFor(sellerA), body: JSON.stringify(body) });
+    const firstInput = { slug: "apple-crate", title: "Apple Crate", description: "Fresh apples", unitPrice: "12.50", currency: "NGN" };
+    const first = await create(firstInput);
+    assert.equal(first.status, 201);
+    const firstListing = await first.json();
+    assert.equal(firstListing.shopId, shopA);
+    assert.deepEqual((await client.query(`SELECT listings.shop_id AS "shopId", shops.owner_user_id AS "ownerUserId" FROM listings JOIN shops ON shops.id = listings.shop_id WHERE listings.id = $1`, [firstListing.id])).rows[0], { shopId: shopA, ownerUserId: sellerA });
+    const second = await create({ ...firstInput, slug: "pear-crate", title: "Pear Crate" });
+    assert.equal(second.status, 201);
+    const secondListing = await second.json();
+    const third = await create({ ...firstInput, slug: "plum-crate", title: "Plum Crate" });
+    assert.equal(third.status, 201);
+    const thirdListing = await third.json();
+    await client.query(
+      `UPDATE listings AS l SET created_at = timestamps.created_at
+       FROM (VALUES ($1::uuid, '2026-12-16T00:00:00.000100Z'::timestamptz),
+                    ($2::uuid, '2026-12-16T00:00:00.000200Z'::timestamptz),
+                    ($3::uuid, '2026-12-16T00:00:00.000300Z'::timestamptz))
+         AS timestamps(id, created_at)
+       WHERE l.id = timestamps.id`,
+      [firstListing.id, secondListing.id, thirdListing.id],
+    );
+    const sellerList = await fetch(`${listingsUrl}?pageSize=1`, { headers: headersFor(sellerA) });
+    assert.equal(sellerList.status, 200);
+    const firstPage = await sellerList.json();
+    assert.deepEqual(firstPage.data.map((listing) => listing.id), [thirdListing.id]);
+    assert.equal(firstPage.page.pageSize, 1);
+    assert.ok(firstPage.page.nextCursor);
+    const secondPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(firstPage.page.nextCursor)}`, { headers: headersFor(sellerA) });
+    assert.equal(secondPage.status, 200);
+    const secondPageBody = await secondPage.json();
+    assert.deepEqual(secondPageBody.data.map((listing) => listing.id), [secondListing.id]);
+    const thirdPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(secondPageBody.page.nextCursor)}`, { headers: headersFor(sellerA) });
+    assert.equal(thirdPage.status, 200);
+    assert.deepEqual((await thirdPage.json()).data.map((listing) => listing.id), [firstListing.id]);
+    for (const createdAt of ["2026-02-30T00:00:00.000000Z", "0000-01-01T00:00:00.000000Z"]) {
+      const invalidCursorToken = Buffer.from(JSON.stringify({ createdAt, id: thirdListing.id })).toString("base64url");
+      const invalidCursor = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(invalidCursorToken)}`, { headers: headersFor(sellerA) });
+      assert.equal(invalidCursor.status, 422);
+      assert.equal(invalidCursor.headers.get("content-type"), "application/problem+json; charset=utf-8");
+      const cursorProblem = await invalidCursor.json();
+      assert.equal(cursorProblem.type, "about:blank");
+      assert.equal(cursorProblem.title, "Validation failed");
+      assert.equal(cursorProblem.status, 422);
+      assert.equal(cursorProblem.code, "VALIDATION_FAILED");
+      assert.deepEqual(cursorProblem.errors, [{ code: "INVALID_PAGE_CONTROL", message: "Cursor is invalid.", pointer: "/query/cursor" }]);
+    }
+    const detailUrl = `${listingsUrl}/${firstListing.id}`;
+    assert.equal((await (await fetch(detailUrl, { headers: headersFor(sellerA) })).json()).id, firstListing.id);
+    const update = await fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerA, "application/merge-patch+json"), body: JSON.stringify({ title: "Orchard Apple Crate" }) });
+    assert.equal(update.status, 200);
+    assert.equal((await update.json()).title, "Orchard Apple Crate");
+    for (const request of [
+      () => fetch(`${baseUrl}/v1/seller/shops/${shopB}/listings`, { method: "POST", headers: headersFor(sellerA), body: JSON.stringify({ ...firstInput, slug: "stolen-listing" }) }),
+      () => fetch(detailUrl, { headers: headersFor(sellerB) }),
+      () => fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerB, "application/merge-patch+json"), body: JSON.stringify({ title: "Hijacked" }) }),
+    ]) {
+      const response = await request();
+      assert.equal(response.status, 404);
+      assert.deepEqual(await response.json(), { type: "about:blank", title: "Not found", status: 404, code: "NOT_FOUND" });
+    }
+    assert.equal((await client.query("SELECT title FROM listings WHERE id = $1", [firstListing.id])).rows[0].title, "Orchard Apple Crate");
+    const invalid = await create({ ...firstInput, slug: "bad slug", unitPrice: "-1", currency: "ngn" });
+    assert.equal(invalid.status, 422);
+    assert.equal(invalid.headers.get("content-type"), "application/problem+json; charset=utf-8");
+    const invalidBody = await invalid.json();
+    assert.equal(invalidBody.code, "VALIDATION_FAILED");
+    assert.equal(invalidBody.status, 422);
+    assert.equal(invalidBody.title, "Validation failed");
+    assert.ok(Array.isArray(invalidBody.errors));
+    assert.equal((await client.query("SELECT count(*)::int AS count FROM listings WHERE shop_id = $1", [shopA])).rows[0].count, 3);
+    const duplicate = await create(firstInput);
+    assert.equal(duplicate.status, 409);
+    assert.deepEqual(await duplicate.json(), { type: "about:blank", title: "Listing slug unavailable", status: 409, code: "LISTING_SLUG_UNAVAILABLE" });
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
 }
 
 test(
@@ -43,7 +527,13 @@ test(
       await applyMigrations(client);
       assert.deepEqual(
         (await getMigrationStatus(client)).map(({ version, status }) => [version, status]),
-        [["001", "applied"]],
+        [
+          ["001", "applied"],
+          ["002", "applied"],
+          ["003", "applied"],
+          ["004", "applied"],
+          ["005", "applied"],
+        ],
       );
 
       await client.query("BEGIN");
@@ -53,6 +543,7 @@ test(
         users: 4,
         userRoles: 4,
         shops: 2,
+        shopMemberships: 2,
         listings: 5,
         inventory: 5,
         orders: 2,
@@ -66,6 +557,7 @@ test(
           (SELECT count(*)::int FROM users) AS users,
           (SELECT count(*)::int FROM user_roles) AS "userRoles",
           (SELECT count(*)::int FROM shops) AS shops,
+          (SELECT count(*)::int FROM shop_memberships) AS "shopMemberships",
           (SELECT count(*)::int FROM listings) AS listings,
           (SELECT count(*)::int FROM inventory) AS inventory,
           (SELECT count(*)::int FROM orders) AS orders,
@@ -76,6 +568,15 @@ test(
       `;
       const firstSeedCounts = (await client.query(countQuery)).rows[0];
       assert.deepEqual(firstSeedCounts, expectedSeedCounts);
+      const ownerMemberships = await client.query(`
+        SELECT count(*)::int AS count
+        FROM shops
+        JOIN shop_memberships
+          ON shop_memberships.shop_id = shops.id
+         AND shop_memberships.user_id = shops.owner_user_id
+         AND shop_memberships.membership_type = 'owner'
+      `);
+      assert.equal(ownerMemberships.rows[0].count, 2);
       const emptyAvailability = await client.query(`
         SELECT listings.title
         FROM listings JOIN inventory ON inventory.listing_id = listings.id
@@ -83,7 +584,10 @@ test(
       `);
       assert.deepEqual(emptyAvailability.rows, [{ title: "Wildflower honey" }]);
       const sellerCount = await client.query(
-        "SELECT count(DISTINCT seller_user_id)::int AS count FROM listings",
+        `SELECT count(DISTINCT membership.user_id)::int AS count
+         FROM shop_memberships AS membership
+         JOIN listings ON listings.shop_id = membership.shop_id
+         WHERE membership.membership_type = 'owner'`,
       );
       assert.equal(sellerCount.rows[0].count, 2);
       const sampleStatuses = await client.query(`
@@ -125,25 +629,124 @@ test(
         [userA, userB],
       );
       await client.query(
+        `INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'seller'), ($2, 'seller')`,
+        [userA, userB],
+      );
+      await assertConstraintViolation(client, "roles_code_valid", () =>
+        client.query("INSERT INTO roles (code) VALUES ('superuser')"),
+      );
+      await assertConstraintViolation(client, "users_email_lower_uq", () =>
+        client.query(
+          "INSERT INTO users (id, email, display_name) VALUES ($1, 'SELLER-A@example.test', 'Duplicate')",
+          [randomUUID()],
+        ),
+      );
+      await assertConstraintViolation(client, "user_credentials_user_fk", () =>
+        client.query(
+          "INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)",
+          [randomUUID(), `scrypt$32768$8$1$${Buffer.alloc(16).toString("base64url")}$${Buffer.alloc(64).toString("base64url")}`],
+        ),
+      );
+      await assertConstraintViolation(client, "user_credentials_scrypt_format", () =>
+        client.query(
+          "INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, 'plaintext')",
+          [userA],
+        ),
+      );
+      await client.query(
+        "INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)",
+        [
+          userA,
+          `scrypt$32768$8$1$${Buffer.alloc(16).toString("base64url")}$${Buffer.alloc(64).toString("base64url")}`,
+        ],
+      );
+      await client.query(
         `INSERT INTO shops (id, owner_user_id, slug, name, status) VALUES
          ($1, $2, 'seller-a', 'Seller A Shop', 'active'),
          ($3, $4, 'seller-b', 'Seller B Shop', 'active')`,
         [shopA, userA, shopB, userB],
       );
       await client.query(
+        `INSERT INTO shop_memberships (shop_id, user_id, membership_type) VALUES
+         ($1, $2, 'owner'), ($3, $4, 'owner'), ($1, $4, 'manager')`,
+        [shopA, userA, shopB, userB],
+      );
+      assert.deepEqual(
+        (await client.query(
+          `SELECT shops.id AS "shopId", shop_memberships.user_id AS "ownerUserId"
+           FROM shops JOIN shop_memberships
+             ON shop_memberships.shop_id = shops.id
+            AND shop_memberships.user_id = shops.owner_user_id
+            AND shop_memberships.membership_type = 'owner'
+           WHERE shops.id = ANY($1::uuid[]) ORDER BY shops.id`,
+          [[shopA, shopB]],
+        )).rows,
+        [{ shopId: shopA, ownerUserId: userA }, { shopId: shopB, ownerUserId: userB }].sort((a, b) => a.shopId.localeCompare(b.shopId)),
+      );
+      await assertConstraintViolation(client, "shop_memberships_pk", () =>
+        client.query(
+          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+           VALUES ($1, $2, 'manager')`,
+          [shopA, userA],
+        ),
+      );
+      await assertConstraintViolation(client, "shop_memberships_type_valid", () =>
+        client.query(
+          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+           VALUES ($1, $2, 'viewer')`,
+          [shopA, userB],
+        ),
+      );
+      await assertConstraintViolation(client, "shop_memberships_seller_role_fk", () =>
+        client.query(
+          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+           VALUES ($1, '10000000-0000-4000-8000-000000000001', 'manager')`,
+          [shopA],
+        ),
+      );
+      await assertConstraintViolation(client, "shop_memberships_one_owner_uq", () =>
+        client.query(
+          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+           VALUES ($1, $2, 'owner')`,
+          [shopA, userB],
+        ),
+      );
+      await assertConstraintViolation(client, "shops_owner_membership_required", async () => {
+        await client.query("SET CONSTRAINTS shops_owner_membership_required IMMEDIATE");
+        await client.query(
+          `INSERT INTO shops (id, owner_user_id, slug, name)
+           VALUES ($1, $2, 'ownerless-shop', 'Ownerless Shop')`,
+          [randomUUID(), userA],
+        );
+      });
+      await assertConstraintViolation(client, "shops_owner_membership_required", async () => {
+        const mismatchedShop = randomUUID();
+        await client.query(
+          `INSERT INTO shops (id, owner_user_id, slug, name)
+           VALUES ($1, $2, 'mismatched-owner-shop', 'Mismatched Owner Shop')`,
+          [mismatchedShop, userA],
+        );
+        await client.query(
+          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+           VALUES ($1, $2, 'owner')`,
+          [mismatchedShop, userB],
+        );
+        await client.query("SET CONSTRAINTS shops_owner_membership_required IMMEDIATE");
+      });
+      await client.query(
         `INSERT INTO listings
-         (id, shop_id, seller_user_id, slug, title, unit_price, currency, status)
-         VALUES ($1, $2, $3, 'item-a', 'Item A', 1.00, 'USD', 'published'),
-                ($4, $5, $6, 'item-b', 'Item B', 2.00, 'USD', 'published')`,
-        [listingA, shopA, userA, listingB, shopB, userB],
+         (id, shop_id, slug, title, unit_price, currency, status)
+         VALUES ($1, $2, 'item-a', 'Item A', 1.00, 'USD', 'published'),
+                ($3, $4, 'item-b', 'Item B', 2.00, 'USD', 'published')`,
+        [listingA, shopA, listingB, shopB],
       );
 
-      await assertConstraintViolation(client, "listings_shop_owner_fk", () =>
+      await assertConstraintViolation(client, "listings_shop_fk", () =>
         client.query(
           `INSERT INTO listings
-           (id, shop_id, seller_user_id, slug, title, unit_price, currency)
-           VALUES ($1, $2, $3, 'mismatch', 'Mismatch', 1.00, 'USD')`,
-          [randomUUID(), shopA, userB],
+           (id, shop_id, slug, title, unit_price, currency)
+           VALUES ($1, $2, 'missing-shop', 'Missing Shop', 1.00, 'USD')`,
+          [randomUUID(), randomUUID()],
         ),
       );
       await assertConstraintViolation(client, "inventory_on_hand_nonnegative", () =>
@@ -212,6 +815,8 @@ test(
       );
       await client.query("ROLLBACK");
       transactionStarted = false;
+      await assertIdentityRegistrationSignIn(client);
+      await assertCatalogueOwnershipHttp(client);
     } finally {
       if (transactionStarted) {
         await client.query("ROLLBACK");

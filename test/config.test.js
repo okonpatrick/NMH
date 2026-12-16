@@ -10,6 +10,7 @@ test("test config has safe defaults and no implicit database URL", () => {
     host: "127.0.0.1",
     port: 3000,
     databaseUrl: null,
+    authTokenSecret: null,
     logLevel: "info",
     maxRequestBodyBytes: 65536,
   });
@@ -39,6 +40,31 @@ test("production requires a PostgreSQL database URL without echoing its value", 
       error.message.includes("PostgreSQL") &&
       !error.message.includes(secretValue) &&
       !error.message.includes("sensitive-password"),
+  );
+});
+
+test("token signing secret is required outside tests and must have sufficient entropy", () => {
+  const database = "postgresql://user:pass@localhost/nmh_dev";
+  assert.throws(
+    () => loadConfig({ APP_ENV: "development", DATABASE_URL: database }),
+    (error) => error.message.includes("AUTH_TOKEN_SECRET"),
+  );
+  assert.throws(
+    () =>
+      loadConfig({
+        APP_ENV: "development",
+        DATABASE_URL: database,
+        AUTH_TOKEN_SECRET: "too-short",
+      }),
+    (error) => error.message.includes("AUTH_TOKEN_SECRET"),
+  );
+  assert.equal(
+    loadConfig({
+      APP_ENV: "development",
+      DATABASE_URL: database,
+      AUTH_TOKEN_SECRET: "a".repeat(32),
+    }).authTokenSecret,
+    "a".repeat(32),
   );
 });
 

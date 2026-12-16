@@ -5,7 +5,7 @@ The application uses PostgreSQL through the `pg` driver. `src/config.js` is the 
 ## Local development
 
 1. Install PostgreSQL and its command-line tools. Create a local database with `createdb nmh_dev`.
-2. Copy `.env.example` to the ignored `.env`, then set `APP_ENV=development` and `DATABASE_URL` to the local `nmh_dev` database. Keep credentials in `.env` or a secret manager, never in the example file.
+2. Copy `.env.example` to the ignored `.env`, then set `APP_ENV=development`, `DATABASE_URL` to the local `nmh_dev` database, and `AUTH_TOKEN_SECRET` to a locally generated secret of at least 32 bytes. Keep credentials in `.env` or a secret manager, never in the example file.
 3. Run `npm run db:migrate` to apply pending migrations.
 4. Run `npm run db:seed` to add or restore the local sample marketplace records.
 5. Run `npm run db:status` to inspect applied/pending migration versions, then `npm start`. Startup exits with an actionable diagnostic if PostgreSQL cannot be reached.
@@ -30,9 +30,11 @@ Use the two seller identities and their separate shops/listings to verify that s
 
 ## Baseline and constraints
 
-[`001_initial_schema.sql`](../../db/migrations/001_initial_schema.sql) creates users, role assignments, shops, listings, inventory, orders and item snapshots, order state history, idempotency results, outbox events, and notification delivery records. It adds foreign keys for shop/listing ownership and order/listing/shop consistency; checks for valid states, positive order quantities, non-negative stock, and reserved stock not exceeding on-hand stock; unique public order references; and customer/operation/idempotency-key uniqueness.
+[`001_initial_schema.sql`](../../db/migrations/001_initial_schema.sql) creates users, role assignments, shops, listings, inventory, orders and item snapshots, order state history, idempotency results, outbox events, and notification delivery records. [`002_shop_memberships.sql`](../../db/migrations/002_shop_memberships.sql) restricts role codes to the supported set, creates unique seller/shop membership records, enforces a matching owner membership for each shop, and removes the duplicated seller ID from listings so ownership is resolved through Shops. [`003_listings_shop_fk.sql`](../../db/migrations/003_listings_shop_fk.sql) preserves referential integrity by requiring every listing's shop to exist. The migrations also enforce valid states, positive order quantities, non-negative stock, reserved stock not exceeding on-hand stock, unique order references, and scoped idempotency.
 
-The constraints are a second line of defence, not a replacement for authorization or domain validation. In particular, foreign keys cannot establish that the current request is authorized to act as a seller or customer.
+[`004_user_credentials.sql`](../../db/migrations/004_user_credentials.sql) stores password-derived scrypt hashes separately from public user profile data, with a user foreign key and an accepted-format constraint. The raw password is never persisted. The constraints are a second line of defence, not a replacement for authorization or domain validation. In particular, foreign keys cannot establish that the current request is authorized to act as a seller or customer.
+
+[`005_shop_applications.sql`](../../db/migrations/005_shop_applications.sql) persists seller applications and their pending/approved/rejected decisions, then stores administrator review and decision events in a separate audit table. Approval, seller-role grant, shop provisioning, owner membership, application decision, and audit event are committed together by Shops; a failed step rolls back the complete operation.
 
 ## Index access patterns
 
@@ -41,8 +43,10 @@ The constraints are a second line of defence, not a replacement for authorizatio
 | `users_email_lower_uq` | Case-insensitive identity lookup and duplicate-email prevention. |
 | `user_roles_by_role_idx` | Role-to-user administration; the primary key covers roles for one user. |
 | `shops_slug_uq` | Public shop lookup; `shops_owner_status_idx` supports the seller dashboard. |
+| `shop_memberships_one_owner_uq` | Enforce at most one owner membership per shop. |
+| `shop_memberships_user_lookup_idx` | List shops a seller owns or manages; the `(shop_id, user_id)` primary key supports shop-scoped membership lookup. |
 | `listings_shop_slug_uq` and `listings_id_shop_uq` | Shop-local listing URLs and the composite order-item foreign key. |
-| `listings_seller_management_idx` | Seller-scoped listing management by shop, status, and recency. |
+| `listings_shop_management_idx` | Seller-scoped listing management by shop, status, and recency after Shops authorizes the membership. |
 | `listings_catalogue_recent_idx` | Recent published listings for catalogue browsing. |
 | `orders_customer_history_idx` | Customer order history; `orders_shop_fulfilment_idx` supports the seller fulfilment queue. |
 | `orders_public_reference_uq` | Exact public order reference lookup and uniqueness. |
@@ -53,6 +57,9 @@ The constraints are a second line of defence, not a replacement for authorizatio
 | `notification_delivery_dedup_uq` | Event/recipient/channel delivery deduplication. |
 | `notification_due_deliveries_idx` | Claiming queued or retryable notification work. |
 | `notification_recipient_status_idx` | Recipient notification status lookup. |
+| `shop_applications_one_pending_per_applicant_uq` | Prevents a user from creating duplicate pending applications. |
+| `shop_applications_status_submitted_idx` | Admin application queue ordered by status and submission time. |
+| `shop_application_audit_target_idx` | Access-controlled application audit history. |
 
 Indexes are scoped to these initial query patterns; add others only when a real access pattern requires them.
 
@@ -66,4 +73,4 @@ npm test
 Remove-Item Env:TEST_DATABASE_URL
 ```
 
-The test applies the migration and verifies that PostgreSQL rejects mismatched seller ownership, negative and over-reserved inventory, duplicate order references, cross-shop order items, and duplicate scoped idempotency keys. Without `TEST_DATABASE_URL`, these real-database checks are reported as skipped; other tests still run.
+The test applies all migrations and verifies a customer can register and then sign in through the identity HTTP endpoints using PostgreSQL, including that the new user's database-default status is active and only a derived password hash is stored. It also exercises seller-shop creation and ownership, administrator review, approval/rejection audit records, seller-role and shop provisioning, decision replay, and rollback after a simulated membership-write failure. Other checks cover supported roles, case-insensitive email uniqueness, seller-role membership, duplicate seller/shop associations, the required matching shop-owner membership, valid and nonexistent listing-to-shop references, negative and over-reserved inventory, duplicate order references, cross-shop order items, and duplicate scoped idempotency keys. Without `TEST_DATABASE_URL`, these real-database checks are reported as skipped; other tests still run.

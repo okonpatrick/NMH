@@ -2,13 +2,88 @@ openapi: 3.1.0
 info:
   title: Neighbourhood Market Hub API
   version: 1.0.0
-  description: Initial client contract for customer and seller marketplace workflows.
+  description: Initial client contract for public identity and future customer and seller marketplace workflows.
 servers:
   - url: https://api.example.invalid
     description: Replace with the environment-specific API origin.
 security:
   - bearerAuth: []
 paths:
+  /v1/identity/register:
+    post:
+      tags: [Identity]
+      operationId: registerCustomer
+      summary: Register a customer account
+      description: Public registration always grants only the customer role. Passwords are never returned or logged.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RegistrationRequest'}
+      responses:
+        '201':
+          description: Customer identity created; no access token is issued by registration.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [user]
+                properties:
+                  user: {$ref: '#/components/schemas/IdentityUser'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '409':
+          description: Registration is unavailable, including for an already-used email.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Registration unavailable, status: 409, code: ACCOUNT_UNAVAILABLE}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415':
+          description: Unsupported request media type or content encoding.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  /v1/identity/sign-in:
+    post:
+      tags: [Identity]
+      operationId: signIn
+      summary: Authenticate a user
+      description: Unknown, suspended, and wrong-password accounts share the same response. Access tokens expire after 15 minutes.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SignInRequest'}
+      responses:
+        '200':
+          description: Authenticated user and short-lived bearer token.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SignInResponse'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401':
+          description: Credentials are invalid or the account cannot sign in.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Authentication failed, status: 401, code: INVALID_CREDENTIALS}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415':
+          description: Unsupported request media type or content encoding.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
+
   /v1/me:
     get:
       tags: [Identity]
@@ -20,6 +95,11 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CurrentUser'}
+        '401':
+          description: Bearer token is missing, invalid, expired, or resolves to an inactive account.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shop-applications:
@@ -27,7 +107,7 @@ paths:
       tags: [Shops]
       operationId: submitShopApplication
       summary: Apply to open a seller shop
-      description: Requires an authenticated user. Approval is performed by marketplace administration.
+      description: Requires an authenticated customer or seller. Approval is performed by marketplace administration.
       requestBody:
         required: true
         content:
@@ -46,7 +126,7 @@ paths:
       tags: [Shops]
       operationId: reviewShopApplication
       summary: Review a seller shop application
-      description: Requires a verified administrator role. Read-only; records the reviewer and review time. Applicants must use their own seller application resource.
+      description: Requires a verified administrator role. Returns application details and records the reviewer and review time in the protected audit log.
       parameters:
         - {$ref: '#/components/parameters/ApplicationId'}
       responses:
@@ -55,6 +135,11 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AdminShopApplication'}
+        '404':
+          description: The application does not exist.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/admin/shop-applications/{applicationId}/decision:
@@ -64,7 +149,7 @@ paths:
       tags: [Shops]
       operationId: decideShopApplication
       summary: Approve or reject a pending seller application
-      description: Requires a verified administrator role. Requires a non-empty reason. Approve provisions a shop for the verified applicant and grants seller role; reject preserves the application without provisioning. The decision, provisioning, role grant, and audit outcome are atomic and retry-safe. An application can only be decided while pending.
+      description: Requires a verified administrator role. Requires a non-empty reason. Approve provisions an active shop for the verified applicant and grants seller role; reject preserves the application without provisioning. The decision, provisioning, role grant, and audit record are atomic and retry-safe. An application can only be decided while pending; repeating the same decision returns the recorded result without duplicating provisioning or audit records.
       requestBody:
         required: true
         content:
@@ -82,18 +167,24 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AdminShopApplication'}
         '409':
-          description: Application is no longer pending or has a conflicting recorded decision.
+          description: Application is already decided, its applicant is inactive, or its requested shop slug is unavailable. No decision or provisioning changes are committed.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
               example: {type: 'about:blank', title: Conflict, status: 409, code: APPLICATION_ALREADY_DECIDED}
+        '404':
+          description: The application does not exist.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops:
     get:
       tags: [Shops]
       operationId: listMyShops
-      summary: List shops the caller may manage
+      summary: List shops owned by the authenticated seller
+      description: Returns only shops whose authoritative owner_user_id matches the verified actor.
       responses:
         '200':
           description: Shops owned by the authenticated seller.
@@ -107,6 +198,30 @@ paths:
                     type: array
                     items: {$ref: '#/components/schemas/Shop'}
         default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Shops]
+      operationId: createSellerShop
+      summary: Create a shop for the authenticated seller
+      description: Requires the seller role, which is granted through the approved seller onboarding process. The owner is always the verified actor; client-supplied ownership and lifecycle fields are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateShopRequest'}
+      responses:
+        '201':
+          description: Active shop created with an owner membership for the authenticated seller.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Shop'}
+        '409':
+          description: The shop slug is already in use.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Shop slug unavailable, status: 409, code: SHOP_SLUG_UNAVAILABLE}
+        '422': {$ref: '#/components/responses/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}:
     parameters:
@@ -114,13 +229,43 @@ paths:
     get:
       tags: [Shops]
       operationId: getSellerShop
-      summary: Get a shop the caller may manage
+      summary: Get a shop owned by the authenticated seller
+      description: Missing shops and shops owned by another actor share the same 404 response.
       responses:
         '200':
           description: Seller shop.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Shop'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      tags: [Shops]
+      operationId: updateSellerShop
+      summary: Update an active shop owned by the authenticated seller
+      description: Ownership and active status are checked in the same conditional update. Only name and slug are editable; lifecycle changes are not exposed through seller routes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateShopRequest'}
+      responses:
+        '200':
+          description: Updated shop.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Shop'}
+        '404':
+          description: The shop is missing, inaccessible, or not active.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Not found, status: 404, code: NOT_FOUND}
+        '409':
+          description: The requested shop slug is already in use.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings:
@@ -161,6 +306,17 @@ paths:
     parameters:
       - {$ref: '#/components/parameters/ShopId'}
       - {$ref: '#/components/parameters/ListingId'}
+    get:
+      tags: [Listings]
+      operationId: getSellerListing
+      summary: Get a listing in an owned shop
+      responses:
+        '200':
+          description: Listing details for the authorized seller.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Listing'}
+        default: {$ref: '#/components/responses/Problem'}
     patch:
       tags: [Listings]
       operationId: updateListing
@@ -494,7 +650,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Short-lived access token from the configured external OpenID Connect provider.
+      description: Short-lived HS256 access token issued by Identity. The API validates it and resolves the subject to the active user's current roles; send it only in the Authorization header over HTTPS.
   parameters:
     ShopId:
       name: shopId
@@ -533,6 +689,39 @@ components:
       description: Client-generated key scoped to the authenticated user and operation; retained at least 30 days.
       schema: {type: string, minLength: 16, maxLength: 255}
   schemas:
+    RegistrationRequest:
+      type: object
+      additionalProperties: false
+      required: [displayName, email, password]
+      properties:
+        displayName: {type: string, minLength: 1, maxLength: 80}
+        email: {type: string, format: email, maxLength: 254}
+        password: {type: string, minLength: 12, maxLength: 128, writeOnly: true}
+    SignInRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: {type: string, format: email, maxLength: 254}
+        password: {type: string, minLength: 1, maxLength: 128, writeOnly: true}
+    IdentityUser:
+      type: object
+      additionalProperties: false
+      required: [id, email, displayName, roles]
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string, format: email}
+        displayName: {type: string}
+        roles: {type: array, uniqueItems: true, items: {type: string, enum: [customer, seller, administrator]}}
+    SignInResponse:
+      type: object
+      additionalProperties: false
+      required: [accessToken, tokenType, expiresIn, user]
+      properties:
+        accessToken: {type: string, description: Short-lived bearer token; do not log or persist in URLs.}
+        tokenType: {type: string, const: Bearer}
+        expiresIn: {type: integer, const: 900, description: Lifetime in seconds.}
+        user: {$ref: '#/components/schemas/IdentityUser'}
     CurrentUser:
       type: object
       additionalProperties: false
@@ -560,13 +749,16 @@ components:
         description: {type: string}
         status: {type: string, enum: [pending, approved, rejected]}
         submittedAt: {type: string, format: date-time}
+        reviewedAt: {type: string, format: date-time}
+        reviewedByUserId: {type: string, format: uuid}
+        shopId: {type: string, format: uuid}
         decision:
           type: object
           additionalProperties: false
           required: [value, reason, decidedAt]
           properties:
             value: {type: string, enum: [approve, reject]}
-            reason: {type: string}
+            reason: {type: string, minLength: 1, maxLength: 500}
             decidedAt: {type: string, format: date-time}
     ShopApplicationDecisionRequest:
       type: object
@@ -575,6 +767,20 @@ components:
       properties:
         decision: {type: string, enum: [approve, reject]}
         reason: {type: string, minLength: 1, maxLength: 500}
+    CreateShopRequest:
+      type: object
+      additionalProperties: false
+      required: [name, slug]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 120}
+        slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 80}
+    UpdateShopRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {type: string, minLength: 1, maxLength: 120}
+        slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 80}
     Shop:
       type: object
       additionalProperties: false

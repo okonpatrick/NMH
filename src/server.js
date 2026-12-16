@@ -2,21 +2,24 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
+import { TextDecoder } from "node:util";
 import { loadConfig } from "./config.js";
 import { createPostgresDatabase, databaseErrorCode } from "./database/postgres.js";
+import { authenticateRequest } from "./http/authentication.js";
+import { hasAnyRole } from "./http/authorization.js";
 import { registerRoutes } from "./http/routes.js";
-import { createCatalogueService } from "./modules/catalogue/index.js";
-import { createIdentityService } from "./modules/identity/index.js";
+import { CatalogueError, createCatalogueService } from "./modules/catalogue/index.js";
+import { IdentityError, createIdentityService } from "./modules/identity/index.js";
 import { createInventoryService } from "./modules/inventory/index.js";
 import { createNotificationsService } from "./modules/notifications/index.js";
 import { createOrdersService } from "./modules/orders/index.js";
-import { createShopsService } from "./modules/shops/index.js";
+import { createShopsService, ShopsError } from "./modules/shops/index.js";
 
-export function createModuleServices() {
+export function createModuleServices({ database, authTokenSecret } = {}) {
   return Object.freeze({
-    identity: createIdentityService(),
-    shops: createShopsService(),
-    catalogue: createCatalogueService(),
+    identity: createIdentityService({ database, authTokenSecret }),
+    shops: createShopsService({ database }),
+    catalogue: createCatalogueService({ database }),
     inventory: createInventoryService(),
     orders: createOrdersService(),
     notifications: createNotificationsService(),
@@ -32,8 +35,25 @@ function sendJson(response, statusCode, body, requestId) {
   response.end(JSON.stringify(body));
 }
 
+function sendProblem(response, statusCode, body, requestId, headers = {}) {
+  response.writeHead(statusCode, {
+    "content-type": "application/problem+json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-request-id": requestId,
+    ...headers,
+  });
+  response.end(JSON.stringify(body));
+}
+
 const LOG_LEVEL_PRIORITY = { debug: 10, info: 20, warn: 30, error: 40 };
-const REQUIRED_LOG_EVENTS = new Set(["http.server_started", "http.request_completed"]);
+const REQUIRED_LOG_EVENTS = new Set([
+  "http.server_started",
+  "http.request_completed",
+  "identity.registration_failed",
+  "identity.sign_in_failed",
+  "identity.request_failed",
+  "shops.ownership_denied",
+]);
 const SERVICE_NAME = "neighbourhood-market-hub";
 const READINESS_TIMEOUT_MS = 1000;
 const SAFE_LOG_FIELDS = new Set([
@@ -49,8 +69,10 @@ const SAFE_LOG_FIELDS = new Set([
   "config_key",
   "reason",
   "error_code",
+  "failure_category",
   "dependency",
   "outcome",
+  "resource_type",
   "order_reference",
   "stock_conflict_id",
   "notification_work_id",
@@ -129,14 +151,27 @@ function logStartupFailure(error) {
   process.stderr.write(`${JSON.stringify(record)}\n`);
 }
 
-async function isWithinBodyLimit(request, maximumBytes) {
+function logIdentityRejection(logger, route, requestId, failureCategory) {
+  logger.warn?.({
+    event:
+      route.operation === "register"
+        ? "identity.registration_failed"
+        : "identity.sign_in_failed",
+    request_id: requestId,
+    outcome: "rejected",
+    failure_category: failureCategory,
+  });
+}
+
+async function readRequestBody(request, maximumBytes, collectBody) {
   const contentLength = request.headers["content-length"];
   if (contentLength !== undefined && Number(contentLength) > maximumBytes) {
-    return false;
+    return { tooLarge: true, body: null };
   }
 
   return new Promise((resolve, reject) => {
     let receivedBytes = 0;
+    const chunks = [];
     const cleanup = () => {
       request.off("data", onData);
       request.off("end", onEnd);
@@ -147,12 +182,19 @@ async function isWithinBodyLimit(request, maximumBytes) {
       if (receivedBytes > maximumBytes) {
         cleanup();
         request.pause();
-        resolve(false);
+        resolve({ tooLarge: true, body: null });
+        return;
+      }
+      if (collectBody) {
+        chunks.push(chunk);
       }
     };
     const onEnd = () => {
       cleanup();
-      resolve(true);
+      resolve({
+        tooLarge: false,
+        body: collectBody ? Buffer.concat(chunks) : null,
+      });
     };
     const onError = (error) => {
       cleanup();
@@ -166,9 +208,9 @@ async function isWithinBodyLimit(request, maximumBytes) {
 
 export function createApplication({
   config = loadConfig(),
-  modules = createModuleServices(),
-  logger = createLogger(config.logLevel),
   database = null,
+  modules = createModuleServices({ database, authTokenSecret: config.authTokenSecret }),
+  logger = createLogger(config.logLevel),
 } = {}) {
   const routes = registerRoutes(modules);
   const metrics = {
@@ -269,22 +311,6 @@ export function createApplication({
         routeTemplate = matchedRoute.template;
       }
 
-      if (!(await isWithinBodyLimit(request, config.maxRequestBodyBytes))) {
-        response.setHeader("Connection", "close");
-        response.once("finish", () => request.destroy());
-        return sendJson(
-          response,
-          413,
-          {
-            error: {
-              code: "CONTENT_TOO_LARGE",
-              message: "Request body exceeds the allowed size.",
-            },
-          },
-          requestId,
-        );
-      }
-
       if (request.method === "GET" && url.pathname === "/health/live") {
         return sendJson(response, 200, { status: "live" }, requestId);
       }
@@ -344,7 +370,218 @@ export function createApplication({
         );
       }
 
-      const result = await matchedRoute.invoke();
+      let actor = null;
+      if (matchedRoute.requiresAuthentication) {
+        actor = await authenticateRequest(request, {
+          identity: modules.identity,
+          tokenSecret: config.authTokenSecret,
+        });
+        if (!actor) {
+          return sendProblem(
+            response,
+            401,
+            {
+              type: "about:blank",
+              title: "Authentication required",
+              status: 401,
+              code: "UNAUTHENTICATED",
+            },
+            requestId,
+            { "www-authenticate": "Bearer" },
+          );
+        }
+        if (!hasAnyRole(actor, matchedRoute.requiredRoles)) {
+          return sendProblem(
+            response,
+            403,
+            {
+              type: "about:blank",
+              title: "Forbidden",
+              status: 403,
+              code: "FORBIDDEN",
+            },
+            requestId,
+          );
+        }
+      }
+
+      const requestBody = await readRequestBody(
+        request,
+        config.maxRequestBodyBytes,
+        matchedRoute.requiresJsonBody,
+      );
+      if (requestBody.tooLarge) {
+        if (matchedRoute.requiresJsonBody) {
+          logIdentityRejection(logger, matchedRoute, requestId, "content_too_large");
+        }
+        response.shouldKeepAlive = false;
+        response.setHeader("Connection", "close");
+        if (matchedRoute.requiresJsonBody) {
+          return sendProblem(
+            response,
+            413,
+            {
+              type: "about:blank",
+              title: "Content too large",
+              status: 413,
+              code: "CONTENT_TOO_LARGE",
+            },
+            requestId,
+          );
+        }
+        return sendJson(
+          response,
+          413,
+          {
+            error: {
+              code: "CONTENT_TOO_LARGE",
+              message: "Request body exceeds the allowed size.",
+            },
+          },
+          requestId,
+        );
+      }
+
+      let body;
+      if (matchedRoute.requiresJsonBody) {
+        const contentType = request.headers["content-type"]
+          ?.split(";")[0]
+          .trim()
+          .toLowerCase();
+        if (!matchedRoute.jsonContentTypes.includes(contentType)) {
+          logIdentityRejection(
+            logger,
+            matchedRoute,
+            requestId,
+            "unsupported_media_type",
+          );
+          return sendProblem(
+            response,
+            415,
+            {
+              type: "about:blank",
+              title: "Unsupported media type",
+              status: 415,
+              code: "UNSUPPORTED_MEDIA_TYPE",
+            },
+            requestId,
+          );
+        }
+        const contentEncoding = request.headers["content-encoding"]
+          ?.trim()
+          .toLowerCase();
+        if (contentEncoding && contentEncoding !== "identity") {
+          logIdentityRejection(
+            logger,
+            matchedRoute,
+            requestId,
+            "unsupported_content_encoding",
+          );
+          return sendProblem(
+            response,
+            415,
+            {
+              type: "about:blank",
+              title: "Unsupported media type",
+              status: 415,
+              code: "UNSUPPORTED_MEDIA_TYPE",
+            },
+            requestId,
+          );
+        }
+        if (requestBody.body.length === 0) {
+          logIdentityRejection(logger, matchedRoute, requestId, "invalid_request");
+          return sendProblem(
+            response,
+            400,
+            {
+              type: "about:blank",
+              title: "Invalid request",
+              status: 400,
+              code: "INVALID_REQUEST",
+            },
+            requestId,
+          );
+        }
+        try {
+          body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(requestBody.body));
+        } catch {
+          logIdentityRejection(logger, matchedRoute, requestId, "invalid_request");
+          return sendProblem(
+            response,
+            400,
+            {
+              type: "about:blank",
+              title: "Invalid request",
+              status: 400,
+              code: "INVALID_REQUEST",
+            },
+            requestId,
+          );
+        }
+      }
+
+      let result;
+      try {
+        result = await matchedRoute.invoke({ body, actor }, url);
+      } catch (error) {
+        if (error instanceof ShopsError || error instanceof CatalogueError) {
+          if (error.category === "inaccessible_or_missing") {
+            logger.warn?.({
+              event: "shops.ownership_denied",
+              request_id: requestId,
+              outcome: "denied",
+              failure_category: error.category,
+              resource_type: "shop",
+            });
+          }
+          const problem = {
+            type: "about:blank",
+            title: error.title,
+            status: error.status,
+            code: error.code,
+          };
+          if (error.errors) {
+            problem.errors = error.errors;
+          }
+          return sendProblem(response, error.status, problem, requestId);
+        }
+        if (matchedRoute.operation === "register" || matchedRoute.operation === "signIn") {
+          if (error instanceof IdentityError) {
+            logIdentityRejection(logger, matchedRoute, requestId, error.category);
+            const problem = {
+              type: "about:blank",
+              title: error.title,
+              status: error.status,
+              code: error.code,
+            };
+            if (error.errors) {
+              problem.errors = error.errors;
+            }
+            return sendProblem(response, error.status, problem, requestId);
+          }
+          const dependencyFailed = Boolean(databaseErrorCode(error));
+          logger.error?.({
+            event: "identity.request_failed",
+            request_id: requestId,
+            outcome: "failure",
+            failure_category: dependencyFailed ? "dependency_failure" : "internal_error",
+            ...(dependencyFailed ? { error_code: databaseErrorCode(error) } : {}),
+          });
+          return sendProblem(
+            response,
+            dependencyFailed ? 503 : 500,
+            {
+              type: "about:blank",
+              title: dependencyFailed ? "Service temporarily unavailable" : "Internal error",
+              status: dependencyFailed ? 503 : 500,
+              code: dependencyFailed ? "TEMPORARILY_UNAVAILABLE" : "INTERNAL_ERROR",
+            },
+            requestId,
+          );
+        }
+        throw error;
+      }
       if (result?.kind === "not_implemented") {
         return sendJson(
           response,
@@ -360,7 +597,12 @@ export function createApplication({
         );
       }
 
-      return sendJson(response, 200, result, requestId);
+      return sendJson(
+        response,
+        matchedRoute.successStatus,
+        result,
+        requestId,
+      );
     } catch {
       if (response.destroyed || response.headersSent) {
         return;

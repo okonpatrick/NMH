@@ -27,10 +27,10 @@ async function main() {
       throw new Error("Apply the database baseline first with npm run db:migrate.");
     }
     const migration = await client.query(
-      "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = '001') AS applied",
+      "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = '004') AS applied",
     );
     if (!migration.rows[0].applied) {
-      throw new Error("Apply the database baseline first with npm run db:migrate.");
+      throw new Error("Apply the latest database migrations first with npm run db:migrate.");
     }
 
     await client.query("BEGIN");
