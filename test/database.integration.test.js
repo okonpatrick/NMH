@@ -671,6 +671,18 @@ test(
          ($1, $2, 'owner'), ($3, $4, 'owner'), ($1, $4, 'manager')`,
         [shopA, userA, shopB, userB],
       );
+      assert.deepEqual(
+        (await client.query(
+          `SELECT shops.id AS "shopId", shop_memberships.user_id AS "ownerUserId"
+           FROM shops JOIN shop_memberships
+             ON shop_memberships.shop_id = shops.id
+            AND shop_memberships.user_id = shops.owner_user_id
+            AND shop_memberships.membership_type = 'owner'
+           WHERE shops.id = ANY($1::uuid[]) ORDER BY shops.id`,
+          [[shopA, shopB]],
+        )).rows,
+        [{ shopId: shopA, ownerUserId: userA }, { shopId: shopB, ownerUserId: userB }].sort((a, b) => a.shopId.localeCompare(b.shopId)),
+      );
       await assertConstraintViolation(client, "shop_memberships_pk", () =>
         client.query(
           `INSERT INTO shop_memberships (shop_id, user_id, membership_type)

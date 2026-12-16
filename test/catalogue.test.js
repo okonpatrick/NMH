@@ -1,11 +1,27 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { once } from "node:events";
 import { test } from "node:test";
+import { loadConfig } from "../src/config.js";
+import { createApplication, createModuleServices } from "../src/server.js";
 import { createCatalogueService } from "../src/modules/catalogue/index.js";
 
 const SELLER_A = "10000000-0000-4000-8000-000000000002";
 const SELLER_B = "10000000-0000-4000-8000-000000000003";
 const SHOP_A = "20000000-0000-4000-8000-000000000001";
 const SHOP_B = "20000000-0000-4000-8000-000000000002";
+const TOKEN_SECRET = "catalogue-http-test-secret-with-32-bytes";
+
+function createToken(userId) {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    iss: "neighbourhood-market-hub", aud: "neighbourhood-market-hub-api",
+    sub: userId, iat: nowSeconds, exp: nowSeconds + 900,
+  })).toString("base64url");
+  const signingInput = `${header}.${payload}`;
+  return `${signingInput}.${createHmac("sha256", TOKEN_SECRET).update(signingInput).digest("base64url")}`;
+}
 
 function createDatabase() {
   const shops = new Map([
@@ -113,4 +129,49 @@ test("catalogue validates input before persistence and maps listing conflicts", 
   const body = { slug: "bananas", title: "Bananas", description: "Ripe", unitPrice: "10", currency: "NGN" };
   await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body });
   await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body }), { code: "LISTING_SLUG_UNAVAILABLE" });
+});
+
+test("catalogue HTTP boundary authenticates, validates, and hides foreign seller listings", async () => {
+  const database = createDatabase();
+  const defaults = createModuleServices({ database, authTokenSecret: TOKEN_SECRET });
+  const actors = new Map([
+    [SELLER_A, { userId: SELLER_A, roles: ["seller"] }],
+    [SELLER_B, { userId: SELLER_B, roles: ["seller"] }],
+    ["10000000-0000-4000-8000-000000000001", { userId: "10000000-0000-4000-8000-000000000001", roles: ["customer"] }],
+  ]);
+  const server = createApplication({
+    config: loadConfig({ APP_ENV: "test", AUTH_TOKEN_SECRET: TOKEN_SECRET }),
+    modules: { ...defaults, identity: { ...defaults.identity, async getAuthenticatedActor({ userId }) { return actors.get(userId) ?? null; } } },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const listingsUrl = `${baseUrl}/v1/seller/shops/${SHOP_A}/listings`;
+  const headers = (actor, contentType = "application/json") => ({ authorization: `Bearer ${createToken(actor)}`, "content-type": contentType });
+  try {
+    assert.equal((await fetch(listingsUrl)).status, 401);
+    assert.equal((await fetch(listingsUrl, { method: "POST", headers: headers("10000000-0000-4000-8000-000000000001"), body: JSON.stringify({}) })).status, 403);
+    const malformed = await fetch(listingsUrl, { method: "POST", headers: headers(SELLER_A), body: "{" });
+    assert.equal(malformed.status, 400);
+    assert.equal((await malformed.json()).code, "INVALID_REQUEST");
+    const created = await fetch(listingsUrl, {
+      method: "POST", headers: headers(SELLER_A),
+      body: JSON.stringify({ slug: "http-apples", title: "HTTP Apples", description: "Fresh", unitPrice: "12.50", currency: "NGN" }),
+    });
+    assert.equal(created.status, 201);
+    const listing = await created.json();
+    assert.equal((await fetch(`${listingsUrl}/${listing.id}`, { headers: headers(SELLER_A) })).status, 200);
+    for (const request of [
+      () => fetch(`${listingsUrl}/${listing.id}`, { headers: headers(SELLER_B) }),
+      () => fetch(`${listingsUrl}/${listing.id}`, { method: "PATCH", headers: headers(SELLER_B, "application/merge-patch+json"), body: JSON.stringify({ title: "Hijacked" }) }),
+    ]) {
+      const response = await request();
+      assert.equal(response.status, 404);
+      assert.equal((await response.json()).code, "NOT_FOUND");
+    }
+    assert.equal(database.listings.get(listing.id).title, "HTTP Apples");
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
 });
