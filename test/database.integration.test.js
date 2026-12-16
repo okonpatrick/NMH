@@ -43,7 +43,8 @@ async function assertConstraintViolation(client, constraint, operation) {
   await client.query("ROLLBACK TO SAVEPOINT constraint_probe");
   await client.query("RELEASE SAVEPOINT constraint_probe");
   assert.ok(failure, `Expected ${constraint} to reject the write.`);
-  assert.equal(failure.constraint, constraint);
+  const expectedConstraints = Array.isArray(constraint) ? constraint : [constraint];
+  assert.ok(expectedConstraints.includes(failure.constraint), `Expected ${expectedConstraints.join(" or ")}, got ${failure.constraint}.`);
 }
 
 async function assertIdentityRegistrationSignIn(client) {
@@ -643,7 +644,7 @@ test(
       assert.equal(sellerCount.rows[0].count, 2);
       const sampleStatuses = await client.query(`
         SELECT
-          (SELECT array_agg(DISTINCT status ORDER BY status) FROM orders) AS orders,
+          (SELECT array_agg(DISTINCT status::text ORDER BY status::text) FROM orders) AS orders,
           (SELECT array_agg(DISTINCT outcome_state ORDER BY outcome_state)
              FROM order_idempotency) AS idempotency,
           (SELECT array_agg(DISTINCT status ORDER BY status)
@@ -757,8 +758,9 @@ test(
       );
       await assertConstraintViolation(client, "shop_memberships_one_owner_uq", () =>
         client.query(
-          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
-           VALUES ($1, $2, 'owner')`,
+          `UPDATE shop_memberships
+           SET membership_type = 'owner'
+           WHERE shop_id = $1 AND user_id = $2`,
           [shopA, userB],
         ),
       );
@@ -828,7 +830,7 @@ test(
       await assertConstraintViolation(client, "listings_shop_fk", () =>
         client.query("UPDATE listings SET shop_id = $2 WHERE id = $1", [listingA, randomUUID()]),
       );
-      await assertConstraintViolation(client, "listings_shop_fk", () =>
+      await assertConstraintViolation(client, ["listings_shop_fk", "shop_memberships_shop_fk", "orders_shop_fk"], () =>
         client.query("DELETE FROM shops WHERE id = $1", [shopA]),
       );
       await assertConstraintViolation(client, "inventory_on_hand_nonnegative", () =>

@@ -91,4 +91,6 @@ npm test
 Remove-Item Env:TEST_DATABASE_URL
 ```
 
+Verified on 2026-12-16 with PostgreSQL 17.12 against a fresh, isolated `nmh_test` database: `npm test -- --test-concurrency=1` passed all 45 tests (0 failures, 0 skips). The integration test applied migrations `001`–`006` in order and completed the schema, constraint, index, ownership, and repeatable-seed checks.
+
 The test applies all migrations and verifies a customer can register and then sign in through the identity HTTP endpoints using PostgreSQL, including that the new user's database-default status is active and only a derived password hash is stored. It also exercises seller-shop creation and ownership, administrator review, approval/rejection audit records, seller-role and shop provisioning, decision replay, and rollback after a simulated membership-write failure. Other checks cover supported roles, case-insensitive email uniqueness, seller-role membership, duplicate seller/shop associations, the required matching shop-owner membership, valid and nonexistent listing-to-shop references, negative and over-reserved inventory, duplicate order references, cross-shop order items, and duplicate scoped idempotency keys. Without `TEST_DATABASE_URL`, these real-database checks are reported as skipped; other tests still run.

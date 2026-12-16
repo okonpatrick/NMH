@@ -30,6 +30,54 @@ erDiagram
 
 The definitions below use `CREATE TYPE` and standard PostgreSQL constraints. Apply them in the migration order below. Named constraints make future migrations and diagnostics clearer.
 
+### Original shop and listing tables from migration 001
+
+This excerpt is the initial, append-only DDL. It shows the non-null listing-to-shop and seller references, keys, timestamps, price and status checks, and the original composite ownership foreign key. Migration `002` replaces the copied listing seller reference with seller/shop membership and a deferred owner-membership invariant; migration `003` adds the direct restrictive listing-to-shop foreign key. Migration `006` adds the API slug and text-length bounds.
+
+```sql
+CREATE TABLE shops (
+    id uuid PRIMARY KEY,
+    owner_user_id uuid NOT NULL
+        CONSTRAINT shops_owner_fk REFERENCES users(id) ON DELETE RESTRICT,
+    slug text NOT NULL CHECK (length(slug) > 0),
+    name text NOT NULL CHECK (length(name) > 0),
+    status text NOT NULL DEFAULT 'pending'
+        CONSTRAINT shops_status_valid CHECK (status IN ('pending', 'active', 'suspended', 'closed')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT shops_slug_uq UNIQUE (slug),
+    CONSTRAINT shops_id_owner_uq UNIQUE (id, owner_user_id)
+);
+
+CREATE TABLE listings (
+    id uuid PRIMARY KEY,
+    shop_id uuid NOT NULL,
+    seller_user_id uuid NOT NULL,
+    slug text NOT NULL CHECK (length(slug) > 0),
+    title text NOT NULL CHECK (length(title) > 0),
+    description text NOT NULL DEFAULT '',
+    unit_price numeric(12, 2) NOT NULL
+        CONSTRAINT listings_unit_price_nonnegative CHECK (unit_price >= 0),
+    currency text NOT NULL
+        CONSTRAINT listings_currency_valid CHECK (currency ~ '^[A-Z]{3}$'),
+    status text NOT NULL DEFAULT 'draft'
+        CONSTRAINT listings_status_valid CHECK (status IN ('draft', 'published', 'paused', 'removed')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT listings_shop_owner_fk
+        FOREIGN KEY (shop_id, seller_user_id)
+        REFERENCES shops (id, owner_user_id) ON DELETE RESTRICT,
+    CONSTRAINT listings_id_shop_uq UNIQUE (id, shop_id),
+    CONSTRAINT listings_shop_slug_uq UNIQUE (shop_id, slug)
+);
+CREATE INDEX shops_owner_status_idx ON shops (owner_user_id, status);
+CREATE INDEX listings_seller_management_idx
+    ON listings (seller_user_id, shop_id, status, created_at DESC);
+CREATE INDEX listings_catalogue_recent_idx
+    ON listings (created_at DESC, id) WHERE status = 'published';
+```
+
+The complete baseline file remains the migration source of truth; this targeted excerpt keeps the deployed initial shape visible alongside the post-migration model below.
+
 ```sql
 CREATE TABLE users (
     id uuid PRIMARY KEY,
