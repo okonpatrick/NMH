@@ -38,6 +38,22 @@ Use the two seller identities and their separate shops/listings to verify that s
 
 [`006_shop_listing_contract_checks.sql`](../../db/migrations/006_shop_listing_contract_checks.sql) applies the published shop and listing slug formats and field-length bounds as database constraints. Existing status, currency, and non-negative price checks remain in the initial schema; the shop-to-listing foreign key and ownership membership constraints remain unchanged.
 
+## Shop and listing contract evidence
+
+The API source of truth is [`openapi.yaml`](../api/openapi.yaml), under `CreateShopRequest`, `Shop`, `CreateListingRequest`, `UpdateListingRequest`, and `Listing`. The relational baseline and its protections map to that contract as follows:
+
+| Requirement | Application/API rule | Database protection |
+| --- | --- | --- |
+| Shop identity and ownership | Shop owner is derived from the authenticated seller; clients cannot submit owner IDs. | `shops.id` is the primary key; `shops.owner_user_id` references a user. `shop_memberships` references a seller role, and its deferred constraint trigger requires the matching owner membership. |
+| Listing identity and parent | Listing `id` and `shopId` are server-controlled; the path shop must be owned by the seller. | `listings.id` is the primary key; `shop_id` is non-null and `listings_shop_fk` references `shops.id` with `ON DELETE RESTRICT`. |
+| Required listing fields | Create requires slug, title, description, unit price, and currency. Title must be non-empty; the application rejects invalid printable text. | These columns are `NOT NULL` (description defaults to an empty string); title has a non-empty check. |
+| Slugs and text bounds | Shop slug is 2–80 characters; listing slug is 2–120; shop name is 1–120; listing title is 1–140; description is at most 5,000 characters. Application validation also checks slug format and printable text. | Migration `006` enforces lowercase hyphenated slug formats and the upper bounds; `001` supplies the non-empty shop-name/title checks. PostgreSQL `char_length` uses the same character-count basis as the application. |
+| Price, currency, and lifecycle | Price has at most 10 integer digits and 2 fractional digits; currency is three uppercase letters. Listing status is server-controlled and is one of `draft`, `published`, `paused`, or `removed`; stock availability is separate. | `unit_price numeric(12,2)` with a non-negative check, uppercase currency check, and named status check. Inventory owns stock counts. |
+| Change history | Shop response exposes `createdAt`; listing response exposes `createdAt` and `updatedAt`, all server-controlled. | Shops has a non-null defaulted `created_at`; listings has non-null defaulted `created_at` and `updated_at`. |
+| Seller read paths | Seller reads first establish ownership through the shop. | `shops_owner_status_idx` supports owner-scoped shop reads; `listings_shop_management_idx(shop_id, status, created_at DESC)` supports shop-scoped listing reads; the unique shop/slug index prevents duplicate listing URLs. |
+
+The local seed creates two sellers with separately owned shops and both in-stock and out-of-stock published listings. Verify the complete migration chain, constraints, index definitions, and repeatable seed with the PostgreSQL integration test below; without a dedicated `TEST_DATABASE_URL`, that test is skipped.
+
 ## Index access patterns
 
 | Index | Named access pattern |
