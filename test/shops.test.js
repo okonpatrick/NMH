@@ -428,6 +428,22 @@ test("shop routes reject non-sellers and client-supplied ownership fields", asyn
   assert.equal((await forgedOwner.json()).code, "VALIDATION_FAILED");
   assert.equal(database.snapshot().shops.size, 0);
 
+  for (const body of [
+    { slug: "missing-name" },
+    { name: "x".repeat(121), slug: "long-name" },
+    { name: "Valid name", slug: "a".repeat(81) },
+    { name: "Valid name", slug: "Invalid-Slug" },
+  ]) {
+    const invalid = await fetch(`${baseUrl}/v1/seller/shops`, {
+      method: "POST",
+      headers: authHeaders(SELLER_A, true),
+      body: JSON.stringify(body),
+    });
+    assert.equal(invalid.status, 422);
+    assert.equal((await invalid.json()).code, "VALIDATION_FAILED");
+  }
+  assert.equal(database.snapshot().shops.size, 0);
+
   const duplicateSlug = await fetch(`${baseUrl}/v1/seller/shops`, {
     method: "POST",
     headers: authHeaders(SELLER_A, true),
@@ -442,6 +458,39 @@ test("shop routes reject non-sellers and client-supplied ownership fields", asyn
   assert.equal(duplicate.status, 409);
   assert.equal((await duplicate.json()).code, "SHOP_SLUG_UNAVAILABLE");
   assert.equal(database.snapshot().shops.size, 1);
+
+  const secondShop = await fetch(`${baseUrl}/v1/seller/shops`, {
+    method: "POST",
+    headers: authHeaders(SELLER_B, true),
+    body: JSON.stringify({ name: "Second Shop", slug: "second-shop" }),
+  });
+  assert.equal(secondShop.status, 201);
+  const secondShopId = (await secondShop.json()).id;
+  const duplicateUpdate = await fetch(
+    `${baseUrl}/v1/seller/shops/${secondShopId}`,
+    {
+      method: "PATCH",
+      headers: authHeaders(SELLER_B, true),
+      body: JSON.stringify({ slug: "shared-slug" }),
+    },
+  );
+  assert.equal(duplicateUpdate.status, 409);
+  assert.equal((await duplicateUpdate.json()).code, "SHOP_SLUG_UNAVAILABLE");
+
+  const conflictEvents = events.filter((event) => event.event === "shops.conflict");
+  assert.equal(conflictEvents.length, 2);
+  for (const event of conflictEvents) {
+    assert.deepEqual(event, {
+      event: "shops.conflict",
+      request_id: event.request_id,
+      outcome: "conflict",
+      failure_category: "slug_conflict",
+      resource_type: "shop",
+      error_code: "SHOP_SLUG_UNAVAILABLE",
+    });
+    assert.equal(JSON.stringify(event).includes("shared-slug"), false);
+    assert.equal(JSON.stringify(event).includes(SELLER_A), false);
+  }
 });
 
 test("administrators review and decide applications with audited atomic outcomes", async () => {

@@ -53,6 +53,7 @@ const REQUIRED_LOG_EVENTS = new Set([
   "identity.sign_in_failed",
   "identity.request_failed",
   "shops.ownership_denied",
+  "shops.conflict",
 ]);
 const SERVICE_NAME = "neighbourhood-market-hub";
 const READINESS_TIMEOUT_MS = 1000;
@@ -533,6 +534,15 @@ export function createApplication({
               outcome: "denied",
               failure_category: error.category,
               resource_type: "shop",
+            });
+          } else if (error.category === "slug_conflict") {
+            logger.warn?.({
+              event: "shops.conflict",
+              request_id: requestId,
+              outcome: "conflict",
+              failure_category: error.category,
+              resource_type: "shop",
+              error_code: error.code,
             });
           }
           const problem = {
