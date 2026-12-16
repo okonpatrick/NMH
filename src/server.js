@@ -8,7 +8,7 @@ import { createPostgresDatabase, databaseErrorCode } from "./database/postgres.j
 import { authenticateRequest } from "./http/authentication.js";
 import { hasAnyRole } from "./http/authorization.js";
 import { registerRoutes } from "./http/routes.js";
-import { createCatalogueService } from "./modules/catalogue/index.js";
+import { CatalogueError, createCatalogueService } from "./modules/catalogue/index.js";
 import { IdentityError, createIdentityService } from "./modules/identity/index.js";
 import { createInventoryService } from "./modules/inventory/index.js";
 import { createNotificationsService } from "./modules/notifications/index.js";
@@ -19,7 +19,7 @@ export function createModuleServices({ database, authTokenSecret } = {}) {
   return Object.freeze({
     identity: createIdentityService({ database, authTokenSecret }),
     shops: createShopsService({ database }),
-    catalogue: createCatalogueService(),
+    catalogue: createCatalogueService({ database }),
     inventory: createInventoryService(),
     orders: createOrdersService(),
     notifications: createNotificationsService(),
@@ -525,7 +525,7 @@ export function createApplication({
       try {
         result = await matchedRoute.invoke({ body, actor }, url.pathname);
       } catch (error) {
-        if (error instanceof ShopsError) {
+        if (error instanceof ShopsError || error instanceof CatalogueError) {
           if (error.category === "inaccessible_or_missing") {
             logger.warn?.({
               event: "shops.ownership_denied",
