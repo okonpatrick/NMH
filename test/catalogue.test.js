@@ -129,8 +129,11 @@ test("catalogue validates input before persistence and maps listing conflicts", 
   const unicodeDescription = "🍎".repeat(5000);
   const unicodeListing = await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "unicode-apples", title: "Unicode apples", description: unicodeDescription, unitPrice: "1", currency: "NGN" } });
   assert.equal(unicodeListing.description, unicodeDescription);
+  const maxPriceListing = await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "maximum-price", title: "Maximum Price", description: "", unitPrice: "9999999999.99", currency: "NGN" } });
+  assert.equal(maxPriceListing.unitPrice, "9999999999.99");
+  await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "above-maximum-price", title: "Above Maximum", description: "", unitPrice: "10000000000.00", currency: "NGN" } }), { code: "VALIDATION_FAILED" });
   await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "too-long-description", title: "Too long", description: `${unicodeDescription}🍎`, unitPrice: "1", currency: "NGN" } }), { code: "VALIDATION_FAILED" });
-  assert.equal(database.listings.size, 1);
+  assert.equal(database.listings.size, 2);
   const body = { slug: "bananas", title: "Bananas", description: "Ripe", unitPrice: "10", currency: "NGN" };
   await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body });
   await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body }), { code: "LISTING_SLUG_UNAVAILABLE" });

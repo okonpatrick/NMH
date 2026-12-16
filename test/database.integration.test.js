@@ -536,6 +536,42 @@ test(
           ["006", "applied"],
         ],
       );
+      const { rows: shopListingColumns } = await client.query(
+        `SELECT table_name, column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name IN ('shops', 'listings')`,
+      );
+      const column = (table, name) =>
+        shopListingColumns.find((row) => row.table_name === table && row.column_name === name);
+      assert.equal(column("shops", "id").data_type, "uuid");
+      assert.equal(column("shops", "owner_user_id").is_nullable, "NO");
+      assert.equal(column("shops", "created_at").is_nullable, "NO");
+      assert.match(column("shops", "created_at").column_default, /now\(\)/);
+      assert.equal(column("listings", "id").data_type, "uuid");
+      assert.equal(column("listings", "shop_id").is_nullable, "NO");
+      assert.equal(column("listings", "created_at").is_nullable, "NO");
+      assert.equal(column("listings", "updated_at").is_nullable, "NO");
+      assert.match(column("listings", "created_at").column_default, /now\(\)/);
+      assert.match(column("listings", "updated_at").column_default, /now\(\)/);
+      const { rows: shopListingConstraints } = await client.query(
+        `SELECT constraint_row.conname, constraint_row.contype, constraint_row.confdeltype,
+                pg_get_constraintdef(constraint_row.oid) AS definition
+         FROM pg_constraint AS constraint_row
+         JOIN pg_class AS relation ON relation.oid = constraint_row.conrelid
+         JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+         WHERE namespace.nspname = current_schema()
+           AND relation.relname IN ('shops', 'listings')`,
+      );
+      const constraint = (name) => shopListingConstraints.find((row) => row.conname === name);
+      assert.equal(constraint("shops_pkey").contype, "p");
+      assert.equal(constraint("shops_owner_fk").contype, "f");
+      assert.equal(constraint("shops_owner_fk").confdeltype, "r");
+      assert.equal(constraint("listings_pkey").contype, "p");
+      assert.equal(constraint("listings_shop_fk").contype, "f");
+      assert.equal(constraint("listings_shop_fk").confdeltype, "r");
+      assert.match(constraint("listings_unit_price_nonnegative").definition, /unit_price\s*>=\s*\(?0/);
+      assert.match(constraint("listings_status_valid").definition, /draft.*published.*paused.*removed/);
       const { rows: listingIndexes } = await client.query(
         `SELECT indexname, indexdef
          FROM pg_indexes
@@ -768,8 +804,12 @@ test(
       await assertConstraintViolation(client, "listings_title_length", () =>
         client.query("UPDATE listings SET title = repeat('x', 141) WHERE id = $1", [listingA]),
       );
+      await client.query(
+        "UPDATE listings SET description = repeat('🍎', 5000) WHERE id = $1",
+        [listingA],
+      );
       await assertConstraintViolation(client, "listings_description_length", () =>
-        client.query("UPDATE listings SET description = repeat('x', 5001) WHERE id = $1", [listingA]),
+        client.query("UPDATE listings SET description = repeat('🍎', 5001) WHERE id = $1", [listingA]),
       );
       await assertConstraintViolation(client, "listings_status_valid", () =>
         client.query("UPDATE listings SET status = 'available' WHERE id = $1", [listingA]),
