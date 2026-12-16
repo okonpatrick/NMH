@@ -71,7 +71,7 @@ test("catalogue operations scope listings to the verified shop owner", async () 
   const listing = await catalogue.createListing({ actor: owner, params: { shopId: SHOP_A }, body });
   assert.equal(listing.shopId, SHOP_A);
   assert.equal(database.listings.get(listing.id).shopId, SHOP_A);
-  assert.deepEqual(await catalogue.listSellerListings({ actor: owner, params: { shopId: SHOP_A } }), { data: [listing], page: { pageSize: 1 } });
+  assert.deepEqual(await catalogue.listSellerListings({ actor: owner, params: { shopId: SHOP_A } }), { data: [listing], page: { pageSize: 20 } });
   assert.deepEqual(await catalogue.getSellerListing({ actor: owner, params: { shopId: SHOP_A, listingId: listing.id } }), listing);
   assert.equal((await catalogue.updateListing({ actor: owner, params: { shopId: SHOP_A, listingId: listing.id }, body: { title: "Orchard Apple Crate" } })).title, "Orchard Apple Crate");
 

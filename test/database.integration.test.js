@@ -411,7 +411,7 @@ async function assertCatalogueOwnershipHttp(client) {
   const shopA = randomUUID();
   const shopB = randomUUID();
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
-  const headersFor = (userId) => ({ authorization: `Bearer ${createTestAccessToken(userId, authTokenSecret)}`, "content-type": "application/json" });
+  const headersFor = (userId, contentType = "application/json") => ({ authorization: `Bearer ${createTestAccessToken(userId, authTokenSecret)}`, "content-type": contentType });
   try {
     await client.query(`INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Catalogue Seller A'), ($3, $4, 'Catalogue Seller B')`, [sellerA, `catalogue-a-${sellerA}@example.test`, sellerB, `catalogue-b-${sellerB}@example.test`]);
     await client.query("INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'seller'), ($2, 'seller')", [sellerA, sellerB]);
@@ -428,18 +428,24 @@ async function assertCatalogueOwnershipHttp(client) {
     assert.equal(second.status, 201);
     const secondListing = await second.json();
     await client.query("UPDATE listings SET created_at = '2026-12-16T00:00:00.000Z' WHERE id = ANY($1::uuid[])", [[firstListing.id, secondListing.id]]);
-    const sellerList = await fetch(listingsUrl, { headers: headersFor(sellerA) });
+    const sellerList = await fetch(`${listingsUrl}?pageSize=1`, { headers: headersFor(sellerA) });
     assert.equal(sellerList.status, 200);
-    assert.deepEqual((await sellerList.json()).data.map((listing) => listing.id), [firstListing.id, secondListing.id].sort());
+    const firstPage = await sellerList.json();
+    assert.deepEqual(firstPage.data.map((listing) => listing.id), [[firstListing.id, secondListing.id].sort()[0]]);
+    assert.equal(firstPage.page.pageSize, 1);
+    assert.ok(firstPage.page.nextCursor);
+    const secondPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(firstPage.page.nextCursor)}`, { headers: headersFor(sellerA) });
+    assert.equal(secondPage.status, 200);
+    assert.deepEqual((await secondPage.json()).data.map((listing) => listing.id), [[firstListing.id, secondListing.id].sort()[1]]);
     const detailUrl = `${listingsUrl}/${firstListing.id}`;
     assert.equal((await (await fetch(detailUrl, { headers: headersFor(sellerA) })).json()).id, firstListing.id);
-    const update = await fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerA), body: JSON.stringify({ title: "Orchard Apple Crate" }) });
+    const update = await fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerA, "application/merge-patch+json"), body: JSON.stringify({ title: "Orchard Apple Crate" }) });
     assert.equal(update.status, 200);
     assert.equal((await update.json()).title, "Orchard Apple Crate");
     for (const request of [
       () => fetch(`${baseUrl}/v1/seller/shops/${shopB}/listings`, { method: "POST", headers: headersFor(sellerA), body: JSON.stringify({ ...firstInput, slug: "stolen-listing" }) }),
       () => fetch(detailUrl, { headers: headersFor(sellerB) }),
-      () => fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerB), body: JSON.stringify({ title: "Hijacked" }) }),
+      () => fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerB, "application/merge-patch+json"), body: JSON.stringify({ title: "Hijacked" }) }),
     ]) {
       const response = await request();
       assert.equal(response.status, 404);

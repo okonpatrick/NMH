@@ -81,16 +81,49 @@ function requireSeller(actor) {
 
 function validId(id) { return typeof id === "string" && UUID_PATTERN.test(id); }
 
+function invalidPageControl(pointer, message) {
+  throw validationError([{ code: "INVALID_PAGE_CONTROL", message, pointer }]);
+}
+
+function parsePageControls(query = {}) {
+  const pageSizeValue = query.pageSize ?? "20";
+  if (!/^[1-9][0-9]*$/.test(pageSizeValue)) {
+    invalidPageControl("/query/pageSize", "Page size must be an integer from 1 to 100.");
+  }
+  const pageSize = Number(pageSizeValue);
+  if (pageSize < 1 || pageSize > 100) {
+    invalidPageControl("/query/pageSize", "Page size must be an integer from 1 to 100.");
+  }
+  if (query.cursor === undefined) return { pageSize, cursor: null };
+  if (typeof query.cursor !== "string" || query.cursor.length < 1 || query.cursor.length > 512) {
+    invalidPageControl("/query/cursor", "Cursor is invalid.");
+  }
+  try {
+    const cursor = JSON.parse(Buffer.from(query.cursor, "base64url").toString("utf8"));
+    if (!validId(cursor.id) || Number.isNaN(Date.parse(cursor.createdAt))) throw new Error("invalid cursor");
+    return { pageSize, cursor };
+  } catch {
+    invalidPageControl("/query/cursor", "Cursor is invalid.");
+  }
+}
+
+function encodeCursor(listing) {
+  return Buffer.from(JSON.stringify({ createdAt: listing.createdAt, id: listing.id })).toString("base64url");
+}
+
 export function createCatalogueService({ database } = {}) {
   return Object.freeze({
     browseListings: () => notImplemented("catalogue", "browseListings"),
     getListing: () => notImplemented("catalogue", "getListing"),
-    async listSellerListings({ actor, params }) {
+    async listSellerListings({ actor, params, query }) {
       requireSeller(actor);
       const { shopId } = params;
       if (!validId(shopId)) throw inaccessibleListing();
-      const result = await database.query(`SELECT ${LISTING_COLUMNS} FROM listings AS l JOIN shops AS s ON s.id = l.shop_id WHERE l.shop_id = $1 AND s.owner_user_id = $2 ORDER BY l.created_at DESC, l.id`, [shopId, actor.userId]);
-      return { data: result.rows, page: { pageSize: result.rows.length } };
+      const { pageSize, cursor } = parsePageControls(query);
+      const result = await database.query(`SELECT ${LISTING_COLUMNS} FROM listings AS l JOIN shops AS s ON s.id = l.shop_id WHERE l.shop_id = $1 AND s.owner_user_id = $2 AND ($3::timestamptz IS NULL OR l.created_at < $3 OR (l.created_at = $3 AND l.id > $4::uuid)) ORDER BY l.created_at DESC, l.id LIMIT $5`, [shopId, actor.userId, cursor?.createdAt ?? null, cursor?.id ?? null, pageSize + 1]);
+      const hasNextPage = result.rows.length > pageSize;
+      const data = hasNextPage ? result.rows.slice(0, pageSize) : result.rows;
+      return { data, page: { pageSize, ...(hasNextPage ? { nextCursor: encodeCursor(data.at(-1)) } : {}) } };
     },
     async getSellerListing({ actor, params }) {
       requireSeller(actor);

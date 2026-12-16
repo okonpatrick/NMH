@@ -448,7 +448,7 @@ export function createApplication({
           ?.split(";")[0]
           .trim()
           .toLowerCase();
-        if (contentType !== "application/json") {
+        if (!matchedRoute.jsonContentTypes.includes(contentType)) {
           logIdentityRejection(
             logger,
             matchedRoute,
@@ -523,7 +523,7 @@ export function createApplication({
 
       let result;
       try {
-        result = await matchedRoute.invoke({ body, actor }, url.pathname);
+        result = await matchedRoute.invoke({ body, actor }, url);
       } catch (error) {
         if (error instanceof ShopsError || error instanceof CatalogueError) {
           if (error.category === "inaccessible_or_missing") {

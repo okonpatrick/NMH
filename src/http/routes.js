@@ -8,6 +8,7 @@ function route(
     publicRoute = false,
     roles = [],
     pathParamNames = [],
+    jsonContentTypes = ["application/json"],
     successStatus = 200,
   } = {},
 ) {
@@ -17,6 +18,7 @@ function route(
     operation,
     successStatus,
     requiresJsonBody,
+    jsonContentTypes,
     requiresAuthentication: !publicRoute,
     requiredRoles: roles,
     template: pattern.source
@@ -24,12 +26,12 @@ function route(
       .replaceAll("\\/", "/")
       .replaceAll("([^/]+)", "{id}")
       .replaceAll("[^/]+", "{id}"),
-    invoke: (context, pathname) => {
-      const match = pattern.exec(pathname);
+    invoke: (context, url) => {
+      const match = pattern.exec(url.pathname);
       const params = Object.fromEntries(
         pathParamNames.map((name, index) => [name, match?.[index + 1]]),
       );
-      return service[operation]({ ...context, params });
+      return service[operation]({ ...context, params, query: Object.fromEntries(url.searchParams) });
     },
   };
 }
@@ -130,7 +132,12 @@ export function registerRoutes(modules) {
       /^\/v1\/seller\/shops\/([^/]+)\/listings\/([^/]+)$/,
       modules.catalogue,
       "updateListing",
-      { requiresJsonBody: true, roles: ["seller"], pathParamNames: ["shopId", "listingId"] },
+      {
+        requiresJsonBody: true,
+        jsonContentTypes: ["application/merge-patch+json"],
+        roles: ["seller"],
+        pathParamNames: ["shopId", "listingId"],
+      },
     ),
     route(
       "POST",
