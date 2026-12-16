@@ -622,10 +622,15 @@ export function createApplication({
         request_id: requestId,
         error_code: "UNEXPECTED",
       });
-      return sendJson(
+      return sendProblem(
         response,
         500,
-        { error: { code: "INTERNAL_ERROR", message: "An unexpected error occurred." } },
+        {
+          type: "about:blank",
+          title: "Internal error",
+          status: 500,
+          code: "INTERNAL_ERROR",
+        },
         requestId,
       );
     }

@@ -327,6 +327,7 @@ test("shop creation, reads, and updates are scoped to the verified seller", asyn
     createdAt: "2026-12-15T12:00:00.000Z",
   });
   const shopId = createdShop.id;
+  assert.equal(database.snapshot().shops.get(shopId).ownerUserId, SELLER_A);
   assert.ok(database.snapshot().memberships.has(`${shopId}:${SELLER_A}`));
 
   for (const userId of [CUSTOMER, ADMIN]) {
@@ -355,6 +356,29 @@ test("shop creation, reads, and updates are scoped to the verified seller", asyn
   assert.equal(update.status, 200);
   const updatedShop = await update.json();
   assert.equal(updatedShop.name, "Riley's Local Orchard");
+
+  for (const body of [
+    { name: "x".repeat(121) },
+    { slug: "Invalid-Slug" },
+    { ownerUserId: SELLER_B },
+    {},
+  ]) {
+    const invalidUpdate = await fetch(`${baseUrl}/v1/seller/shops/${shopId}`, {
+      method: "PATCH",
+      headers: authHeaders(SELLER_A, true),
+      body: JSON.stringify(body),
+    });
+    assert.equal(invalidUpdate.status, 422);
+    assert.equal((await invalidUpdate.json()).code, "VALIDATION_FAILED");
+  }
+  const unchangedAfterInvalidUpdate = await fetch(
+    `${baseUrl}/v1/seller/shops/${shopId}`,
+    { headers: authHeaders(SELLER_A) },
+  );
+  assert.equal(
+    (await unchangedAfterInvalidUpdate.json()).name,
+    "Riley's Local Orchard",
+  );
 
   const foreignRead = await fetch(`${baseUrl}/v1/seller/shops/${shopId}`, {
     headers: authHeaders(SELLER_B),
@@ -491,6 +515,31 @@ test("shop routes reject non-sellers and client-supplied ownership fields", asyn
     assert.equal(JSON.stringify(event).includes("shared-slug"), false);
     assert.equal(JSON.stringify(event).includes(SELLER_A), false);
   }
+});
+
+test("unexpected shop persistence failures return a problem response and roll back", async () => {
+  const database = createShopDatabase({ failMembershipOnce: true });
+  const events = [];
+  const baseUrl = await startServer(database, events);
+  const response = await fetch(`${baseUrl}/v1/seller/shops`, {
+    method: "POST",
+    headers: authHeaders(SELLER_A, true),
+    body: JSON.stringify({ name: "Failed Shop", slug: "failed-shop" }),
+  });
+
+  assert.equal(response.status, 500);
+  assert.equal(
+    response.headers.get("content-type"),
+    "application/problem+json; charset=utf-8",
+  );
+  assert.deepEqual(await response.json(), {
+    type: "about:blank",
+    title: "Internal error",
+    status: 500,
+    code: "INTERNAL_ERROR",
+  });
+  assert.equal(database.snapshot().shops.size, 0);
+  assert.equal(database.snapshot().memberships.size, 0);
 });
 
 test("administrators review and decide applications with audited atomic outcomes", async () => {
@@ -659,7 +708,16 @@ test("failed application approval rolls back role, shop, membership, decision, a
     },
   );
   assert.equal(failedApproval.status, 500);
-  assert.equal((await failedApproval.json()).error.code, "INTERNAL_ERROR");
+  assert.equal(
+    failedApproval.headers.get("content-type"),
+    "application/problem+json; charset=utf-8",
+  );
+  assert.deepEqual(await failedApproval.json(), {
+    type: "about:blank",
+    title: "Internal error",
+    status: 500,
+    code: "INTERNAL_ERROR",
+  });
   const state = database.snapshot();
   assert.equal(state.applications.get(application.id).status, "pending");
   assert.equal(state.sellerRoles.has(CUSTOMER), false);

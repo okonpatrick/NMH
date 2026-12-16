@@ -442,9 +442,13 @@ test("unexpected errors return a safe response and log only correlation data", a
   const body = await response.text();
 
   assert.equal(response.status, 500);
+  assert.equal(response.headers.get("content-type"), "application/problem+json; charset=utf-8");
   assert.equal(body.includes("database password"), false);
   assert.deepEqual(JSON.parse(body), {
-    error: { code: "INTERNAL_ERROR", message: "An unexpected error occurred." },
+    type: "about:blank",
+    title: "Internal error",
+    status: 500,
+    code: "INTERNAL_ERROR",
   });
   assert.deepEqual(
     events.find((event) => event.event === "http.unhandled_error"),
