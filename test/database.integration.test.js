@@ -415,7 +415,17 @@ async function assertCatalogueOwnershipHttp(client) {
   try {
     await client.query(`INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Catalogue Seller A'), ($3, $4, 'Catalogue Seller B')`, [sellerA, `catalogue-a-${sellerA}@example.test`, sellerB, `catalogue-b-${sellerB}@example.test`]);
     await client.query("INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'seller'), ($2, 'seller')", [sellerA, sellerB]);
-    await client.query(`INSERT INTO shops (id, owner_user_id, slug, name, status) VALUES ($1, $2, $3, 'Catalogue Shop A', 'active'), ($4, $5, $6, 'Catalogue Shop B', 'active')`, [shopA, sellerA, `catalogue-a-${shopA}`, shopB, sellerB, `catalogue-b-${shopB}`]);
+    await client.query(
+      `WITH new_shops AS (
+         INSERT INTO shops (id, owner_user_id, slug, name, status)
+         VALUES ($1, $2, $3, 'Catalogue Shop A', 'active'),
+                ($4, $5, $6, 'Catalogue Shop B', 'active')
+         RETURNING id, owner_user_id
+       )
+       INSERT INTO shop_memberships (shop_id, user_id, membership_type)
+       SELECT id, owner_user_id, 'owner' FROM new_shops`,
+      [shopA, sellerA, `catalogue-a-${shopA}`, shopB, sellerB, `catalogue-b-${shopB}`],
+    );
     const listingsUrl = `${baseUrl}/v1/seller/shops/${shopA}/listings`;
     const create = async (body) => fetch(listingsUrl, { method: "POST", headers: headersFor(sellerA), body: JSON.stringify(body) });
     const firstInput = { slug: "apple-crate", title: "Apple Crate", description: "Fresh apples", unitPrice: "12.50", currency: "NGN" };
@@ -423,7 +433,7 @@ async function assertCatalogueOwnershipHttp(client) {
     assert.equal(first.status, 201);
     const firstListing = await first.json();
     assert.equal(firstListing.shopId, shopA);
-    assert.deepEqual((await client.query("SELECT shop_id AS \"shopId\", seller_user_id AS \"sellerUserId\" FROM listings WHERE id = $1", [firstListing.id])).rows[0], { shopId: shopA, sellerUserId: sellerA });
+    assert.deepEqual((await client.query(`SELECT listings.shop_id AS "shopId", shops.owner_user_id AS "ownerUserId" FROM listings JOIN shops ON shops.id = listings.shop_id WHERE listings.id = $1`, [firstListing.id])).rows[0], { shopId: shopA, ownerUserId: sellerA });
     const second = await create({ ...firstInput, slug: "pear-crate", title: "Pear Crate" });
     assert.equal(second.status, 201);
     const secondListing = await second.json();
@@ -452,6 +462,16 @@ async function assertCatalogueOwnershipHttp(client) {
     const thirdPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(secondPageBody.page.nextCursor)}`, { headers: headersFor(sellerA) });
     assert.equal(thirdPage.status, 200);
     assert.deepEqual((await thirdPage.json()).data.map((listing) => listing.id), [firstListing.id]);
+    const impossibleCursor = Buffer.from(JSON.stringify({ createdAt: "2026-02-30T00:00:00.000000Z", id: thirdListing.id })).toString("base64url");
+    const invalidCursor = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(impossibleCursor)}`, { headers: headersFor(sellerA) });
+    assert.equal(invalidCursor.status, 422);
+    assert.equal(invalidCursor.headers.get("content-type"), "application/problem+json; charset=utf-8");
+    const cursorProblem = await invalidCursor.json();
+    assert.equal(cursorProblem.type, "about:blank");
+    assert.equal(cursorProblem.title, "Validation failed");
+    assert.equal(cursorProblem.status, 422);
+    assert.equal(cursorProblem.code, "VALIDATION_FAILED");
+    assert.deepEqual(cursorProblem.errors, [{ code: "INVALID_PAGE_CONTROL", message: "Cursor is invalid.", pointer: "/query/cursor" }]);
     const detailUrl = `${listingsUrl}/${firstListing.id}`;
     assert.equal((await (await fetch(detailUrl, { headers: headersFor(sellerA) })).json()).id, firstListing.id);
     const update = await fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerA, "application/merge-patch+json"), body: JSON.stringify({ title: "Orchard Apple Crate" }) });

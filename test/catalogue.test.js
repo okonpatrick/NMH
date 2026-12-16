@@ -84,6 +84,24 @@ test("catalogue operations scope listings to the verified shop owner", async () 
   assert.equal(database.listings.get(listing.id).title, "Orchard Apple Crate");
 });
 
+test("catalogue rejects impossible cursor dates before querying", async () => {
+  const database = createDatabase();
+  const catalogue = createCatalogueService({ database });
+  const actor = { userId: SELLER_A, roles: ["seller"] };
+  const listing = await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "bananas", title: "Bananas", description: "Ripe", unitPrice: "10", currency: "NGN" } });
+  const impossible = Buffer.from(JSON.stringify({ createdAt: "2026-02-30T00:00:00.000000Z", id: listing.id })).toString("base64url");
+  await assert.rejects(() => catalogue.listSellerListings({ actor, params: { shopId: SHOP_A }, query: { cursor: impossible } }), (error) => {
+    assert.equal(error.status, 422);
+    assert.equal(error.code, "VALIDATION_FAILED");
+    assert.deepEqual(error.errors, [{ code: "INVALID_PAGE_CONTROL", message: "Cursor is invalid.", pointer: "/query/cursor" }]);
+    return true;
+  });
+  const valid = Buffer.from(JSON.stringify({ createdAt: "2026-12-16T00:00:00.000100Z", id: listing.id })).toString("base64url");
+  const page = await catalogue.listSellerListings({ actor, params: { shopId: SHOP_A }, query: { pageSize: "1", cursor: valid } });
+  assert.deepEqual(page.data.map((row) => row.id), [listing.id]);
+  assert.equal(page.page.pageSize, 1);
+});
+
 test("catalogue validates input before persistence and maps listing conflicts", async () => {
   const database = createDatabase();
   const catalogue = createCatalogueService({ database });
