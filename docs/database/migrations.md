@@ -36,6 +36,8 @@ Use the two seller identities and their separate shops/listings to verify that s
 
 [`005_shop_applications.sql`](../../db/migrations/005_shop_applications.sql) persists seller applications and their pending/approved/rejected decisions, then stores administrator review and decision events in a separate audit table. Approval, seller-role grant, shop provisioning, owner membership, application decision, and audit event are committed together by Shops; a failed step rolls back the complete operation.
 
+[`006_shop_listing_contract_checks.sql`](../../db/migrations/006_shop_listing_contract_checks.sql) applies the published shop and listing slug formats and field-length bounds as database constraints. Existing status, currency, and non-negative price checks remain in the initial schema; the shop-to-listing foreign key and ownership membership constraints remain unchanged.
+
 ## Index access patterns
 
 | Index | Named access pattern |

@@ -56,7 +56,7 @@ function validateListing(body, { creating }) {
   }
   if (Object.hasOwn(body, "description")) {
     const { description } = body;
-    if (typeof description !== "string" || description.length > 5000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(description)) errors.push({ code: "INVALID_DESCRIPTION", message: "Description must be at most 5000 printable characters.", pointer: "/description" });
+    if (typeof description !== "string" || [...description].length > 5000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(description)) errors.push({ code: "INVALID_DESCRIPTION", message: "Description must be at most 5000 printable characters.", pointer: "/description" });
     else values.description = description;
   }
   if (Object.hasOwn(body, "unitPrice")) {

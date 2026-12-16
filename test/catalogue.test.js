@@ -126,6 +126,11 @@ test("catalogue validates input before persistence and maps listing conflicts", 
   const actor = { userId: SELLER_A, roles: ["seller"] };
   await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "Bad Slug", title: "", description: "x", unitPrice: "-1", currency: "ngn", shopId: SHOP_B } }), { code: "VALIDATION_FAILED" });
   assert.equal(database.listings.size, 0);
+  const unicodeDescription = "🍎".repeat(5000);
+  const unicodeListing = await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "unicode-apples", title: "Unicode apples", description: unicodeDescription, unitPrice: "1", currency: "NGN" } });
+  assert.equal(unicodeListing.description, unicodeDescription);
+  await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "too-long-description", title: "Too long", description: `${unicodeDescription}🍎`, unitPrice: "1", currency: "NGN" } }), { code: "VALIDATION_FAILED" });
+  assert.equal(database.listings.size, 1);
   const body = { slug: "bananas", title: "Bananas", description: "Ripe", unitPrice: "10", currency: "NGN" };
   await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body });
   await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body }), { code: "LISTING_SLUG_UNAVAILABLE" });

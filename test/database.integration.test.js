@@ -533,7 +533,22 @@ test(
           ["003", "applied"],
           ["004", "applied"],
           ["005", "applied"],
+          ["006", "applied"],
         ],
+      );
+      const { rows: listingIndexes } = await client.query(
+        `SELECT indexname, indexdef
+         FROM pg_indexes
+         WHERE schemaname = current_schema()
+           AND indexname IN ('shops_owner_status_idx', 'listings_shop_management_idx')`,
+      );
+      assert.deepEqual(
+        listingIndexes.map(({ indexname }) => indexname).sort(),
+        ["listings_shop_management_idx", "shops_owner_status_idx"],
+      );
+      assert.match(
+        listingIndexes.find(({ indexname }) => indexname === "listings_shop_management_idx").indexdef,
+        /\(shop_id, status, created_at DESC\)/,
       );
 
       await client.query("BEGIN");
@@ -741,6 +756,27 @@ test(
         [listingA, shopA, listingB, shopB],
       );
 
+      await assertConstraintViolation(client, "shops_name_length", () =>
+        client.query("UPDATE shops SET name = repeat('x', 121) WHERE id = $1", [shopA]),
+      );
+      await assertConstraintViolation(client, "shops_slug_valid", () =>
+        client.query("UPDATE shops SET slug = 'Invalid Shop Slug' WHERE id = $1", [shopA]),
+      );
+      await assertConstraintViolation(client, "listings_slug_valid", () =>
+        client.query("UPDATE listings SET slug = 'Invalid Listing Slug' WHERE id = $1", [listingA]),
+      );
+      await assertConstraintViolation(client, "listings_title_length", () =>
+        client.query("UPDATE listings SET title = repeat('x', 141) WHERE id = $1", [listingA]),
+      );
+      await assertConstraintViolation(client, "listings_description_length", () =>
+        client.query("UPDATE listings SET description = repeat('x', 5001) WHERE id = $1", [listingA]),
+      );
+      await assertConstraintViolation(client, "listings_status_valid", () =>
+        client.query("UPDATE listings SET status = 'available' WHERE id = $1", [listingA]),
+      );
+      await assertConstraintViolation(client, "listings_unit_price_nonnegative", () =>
+        client.query("UPDATE listings SET unit_price = -1 WHERE id = $1", [listingA]),
+      );
       await assertConstraintViolation(client, "listings_shop_fk", () =>
         client.query(
           `INSERT INTO listings
@@ -748,6 +784,12 @@ test(
            VALUES ($1, $2, 'missing-shop', 'Missing Shop', 1.00, 'USD')`,
           [randomUUID(), randomUUID()],
         ),
+      );
+      await assertConstraintViolation(client, "listings_shop_fk", () =>
+        client.query("UPDATE listings SET shop_id = $2 WHERE id = $1", [listingA, randomUUID()]),
+      );
+      await assertConstraintViolation(client, "listings_shop_fk", () =>
+        client.query("DELETE FROM shops WHERE id = $1", [shopA]),
       );
       await assertConstraintViolation(client, "inventory_on_hand_nonnegative", () =>
         client.query(
