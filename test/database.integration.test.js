@@ -155,6 +155,211 @@ async function assertIdentityRegistrationSignIn(client) {
     assert.equal(updateShop.status, 200);
     assert.equal((await updateShop.json()).name, "Updated Integration Shop");
 
+    const adminId = randomUUID();
+    await client.query(
+      `INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Integration Admin')`,
+      [adminId, `admin-${adminId}@example.test`],
+    );
+    await client.query(
+      "INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'administrator')",
+      [adminId],
+    );
+    const adminToken = createTestAccessToken(adminId, authTokenSecret);
+    const applicationEndpoint =
+      `http://127.0.0.1:${server.address().port}/v1/seller/shop-applications`;
+    const applicationResponse = await fetch(applicationEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Approved Integration Shop",
+        slug: `approved-${randomUUID()}`,
+        description: "Submitted through the seller application API.",
+      }),
+    });
+    assert.equal(applicationResponse.status, 201);
+    const application = await applicationResponse.json();
+    const adminApplicationUrl =
+      `http://127.0.0.1:${server.address().port}/v1/admin/shop-applications/${application.id}`;
+
+    const sellerReview = await fetch(adminApplicationUrl, {
+      headers: { authorization: `Bearer ${sellerToken}` },
+    });
+    assert.equal(sellerReview.status, 403);
+    const adminReview = await fetch(adminApplicationUrl, {
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(adminReview.status, 200);
+    const reviewed = await adminReview.json();
+    assert.equal(reviewed.reviewedByUserId, adminId);
+    assert.equal(reviewed.status, "pending");
+
+    const decisionUrl = `${adminApplicationUrl}/decision`;
+    const sellerDecision = await fetch(decisionUrl, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ decision: "approve", reason: "Seller cannot approve." }),
+    });
+    assert.equal(sellerDecision.status, 403);
+    const approval = await fetch(decisionUrl, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ decision: "approve", reason: "Verified integration applicant." }),
+    });
+    assert.equal(approval.status, 200);
+    const approvedApplication = await approval.json();
+    assert.equal(approvedApplication.status, "approved");
+    assert.ok(approvedApplication.shopId);
+    assert.deepEqual(
+      (await client.query(
+        `SELECT actor_user_id AS "actorUserId", action, reason, outcome
+         FROM shop_application_audit
+         WHERE application_id = $1
+         ORDER BY created_at, id`,
+        [application.id],
+      )).rows,
+      [
+        {
+          actorUserId: adminId,
+          action: "review",
+          reason: null,
+          outcome: "succeeded",
+        },
+        {
+          actorUserId: adminId,
+          action: "approve",
+          reason: "Verified integration applicant.",
+          outcome: "succeeded",
+        },
+      ],
+    );
+    const replayApproval = await fetch(decisionUrl, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ decision: "approve", reason: "A retry cannot replace the audit reason." }),
+    });
+    assert.equal(replayApproval.status, 200);
+    assert.equal(
+      (await client.query(
+        "SELECT count(*)::int AS count FROM shop_application_audit WHERE application_id = $1",
+        [application.id],
+      )).rows[0].count,
+      2,
+    );
+
+    const rejectionSubmission = await fetch(applicationEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Rejected Integration Shop",
+        slug: `rejected-${randomUUID()}`,
+        description: "Will be rejected without provisioning.",
+      }),
+    });
+    assert.equal(rejectionSubmission.status, 201);
+    const rejectedInput = await rejectionSubmission.json();
+    const rejection = await fetch(
+      `http://127.0.0.1:${server.address().port}/v1/admin/shop-applications/${rejectedInput.id}/decision`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ decision: "reject", reason: "Required details were missing." }),
+      },
+    );
+    assert.equal(rejection.status, 200);
+    assert.equal((await rejection.json()).status, "rejected");
+    assert.equal(
+      (await client.query(
+        "SELECT count(*)::int AS count FROM shops WHERE slug = $1",
+        [rejectedInput.slug],
+      )).rows[0].count,
+      0,
+    );
+
+    const failedApplicantId = randomUUID();
+    await client.query(
+      `INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Rollback Applicant')`,
+      [failedApplicantId, `rollback-${failedApplicantId}@example.test`],
+    );
+    await client.query(
+      "INSERT INTO user_roles (user_id, role_code) VALUES ($1, 'customer')",
+      [failedApplicantId],
+    );
+    const failedApplicantToken = createTestAccessToken(failedApplicantId, authTokenSecret);
+    const failedSubmission = await fetch(applicationEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${failedApplicantToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Rollback Integration Shop",
+        slug: `rollback-${randomUUID()}`,
+        description: "Approval rollback fixture.",
+      }),
+    });
+    assert.equal(failedSubmission.status, 201);
+    const failedInput = await failedSubmission.json();
+    await client.query(`
+      CREATE FUNCTION fail_shop_membership_insert() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'simulated membership failure';
+      END;
+      $$
+    `);
+    await client.query(`
+      CREATE TRIGGER fail_shop_membership_insert
+      BEFORE INSERT ON shop_memberships
+      FOR EACH ROW EXECUTE FUNCTION fail_shop_membership_insert()
+    `);
+    const failedApproval = await fetch(
+      `http://127.0.0.1:${server.address().port}/v1/admin/shop-applications/${failedInput.id}/decision`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ decision: "approve", reason: "Trigger rollback test." }),
+      },
+    );
+    assert.equal(failedApproval.status, 500);
+    await client.query("DROP TRIGGER fail_shop_membership_insert ON shop_memberships");
+    await client.query("DROP FUNCTION fail_shop_membership_insert()");
+    const rollbackState = await client.query(
+      `SELECT application.status,
+              (SELECT count(*)::int FROM user_roles WHERE user_id = application.applicant_user_id AND role_code = 'seller') AS seller_roles,
+              (SELECT count(*)::int FROM shops WHERE slug = application.slug) AS shops,
+              (SELECT count(*)::int FROM shop_application_audit WHERE application_id = application.id) AS audit_events
+       FROM shop_applications AS application
+       WHERE application.id = $1`,
+      [failedInput.id],
+    );
+    assert.deepEqual(rollbackState.rows[0], {
+      status: "pending",
+      seller_roles: 0,
+      shops: 0,
+      audit_events: 0,
+    });
+
     const otherSellerId = randomUUID();
     await client.query(
       "INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Other Seller')",
@@ -216,7 +421,13 @@ test(
       await applyMigrations(client);
       assert.deepEqual(
         (await getMigrationStatus(client)).map(({ version, status }) => [version, status]),
-        [["001", "applied"], ["002", "applied"], ["003", "applied"], ["004", "applied"]],
+        [
+          ["001", "applied"],
+          ["002", "applied"],
+          ["003", "applied"],
+          ["004", "applied"],
+          ["005", "applied"],
+        ],
       );
 
       await client.query("BEGIN");

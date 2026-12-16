@@ -47,7 +47,9 @@ export function registerRoutes(modules) {
     }),
     route("GET", /^\/v1\/me$/, modules.identity, "getCurrentUser"),
     route("POST", /^\/v1\/seller\/shop-applications$/, modules.shops, "applyForShop", {
+      requiresJsonBody: true,
       roles: ["customer", "seller"],
+      successStatus: 201,
     }),
     route("GET", /^\/v1\/seller\/shops$/, modules.shops, "listMyShops", {
       roles: ["seller"],
@@ -80,17 +82,21 @@ export function registerRoutes(modules) {
     }),
     route(
       "GET",
-      /^\/v1\/admin\/shop-applications\/[^/]+$/,
+      /^\/v1\/admin\/shop-applications\/([^/]+)$/,
       modules.shops,
       "reviewApplication",
-      { roles: ["administrator"] },
+      { roles: ["administrator"], pathParamNames: ["applicationId"] },
     ),
     route(
       "POST",
-      /^\/v1\/admin\/shop-applications\/[^/]+\/decision$/,
+      /^\/v1\/admin\/shop-applications\/([^/]+)\/decision$/,
       modules.shops,
       "decideApplication",
-      { roles: ["administrator"] },
+      {
+        requiresJsonBody: true,
+        roles: ["administrator"],
+        pathParamNames: ["applicationId"],
+      },
     ),
     route("GET", /^\/v1\/listings$/, modules.catalogue, "browseListings", {
       publicRoute: true,

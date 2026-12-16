@@ -34,6 +34,8 @@ Use the two seller identities and their separate shops/listings to verify that s
 
 [`004_user_credentials.sql`](../../db/migrations/004_user_credentials.sql) stores password-derived scrypt hashes separately from public user profile data, with a user foreign key and an accepted-format constraint. The raw password is never persisted. The constraints are a second line of defence, not a replacement for authorization or domain validation. In particular, foreign keys cannot establish that the current request is authorized to act as a seller or customer.
 
+[`005_shop_applications.sql`](../../db/migrations/005_shop_applications.sql) persists seller applications and their pending/approved/rejected decisions, then stores administrator review and decision events in a separate audit table. Approval, seller-role grant, shop provisioning, owner membership, application decision, and audit event are committed together by Shops; a failed step rolls back the complete operation.
+
 ## Index access patterns
 
 | Index | Named access pattern |
@@ -55,6 +57,9 @@ Use the two seller identities and their separate shops/listings to verify that s
 | `notification_delivery_dedup_uq` | Event/recipient/channel delivery deduplication. |
 | `notification_due_deliveries_idx` | Claiming queued or retryable notification work. |
 | `notification_recipient_status_idx` | Recipient notification status lookup. |
+| `shop_applications_one_pending_per_applicant_uq` | Prevents a user from creating duplicate pending applications. |
+| `shop_applications_status_submitted_idx` | Admin application queue ordered by status and submission time. |
+| `shop_application_audit_target_idx` | Access-controlled application audit history. |
 
 Indexes are scoped to these initial query patterns; add others only when a real access pattern requires them.
 
@@ -68,4 +73,4 @@ npm test
 Remove-Item Env:TEST_DATABASE_URL
 ```
 
-The test applies all migrations and verifies a customer can register and then sign in through the identity HTTP endpoints using PostgreSQL, including that the new user's database-default status is active and only a derived password hash is stored. It also checks supported roles, case-insensitive email uniqueness, seller-role membership, duplicate seller/shop associations, the required matching shop-owner membership, valid and nonexistent listing-to-shop references, negative and over-reserved inventory, duplicate order references, cross-shop order items, and duplicate scoped idempotency keys. Without `TEST_DATABASE_URL`, these real-database checks are reported as skipped; other tests still run.
+The test applies all migrations and verifies a customer can register and then sign in through the identity HTTP endpoints using PostgreSQL, including that the new user's database-default status is active and only a derived password hash is stored. It also exercises seller-shop creation and ownership, administrator review, approval/rejection audit records, seller-role and shop provisioning, decision replay, and rollback after a simulated membership-write failure. Other checks cover supported roles, case-insensitive email uniqueness, seller-role membership, duplicate seller/shop associations, the required matching shop-owner membership, valid and nonexistent listing-to-shop references, negative and over-reserved inventory, duplicate order references, cross-shop order items, and duplicate scoped idempotency keys. Without `TEST_DATABASE_URL`, these real-database checks are reported as skipped; other tests still run.
