@@ -381,6 +381,7 @@ export function createShopsService({ database } = {}) {
     async createShop({ actor, body }) {
       requireSeller(actor);
       const { name, slug } = validateShopBody(body, { creating: true });
+      const ownerUserId = actor.userId;
       const shopId = randomUUID();
       try {
         return await inTransaction(database, async (client) => {
@@ -388,12 +389,12 @@ export function createShopsService({ database } = {}) {
             `INSERT INTO shops (id, owner_user_id, slug, name, status)
              VALUES ($1, $2, $3, $4, 'active')
              RETURNING ${SHOP_COLUMNS}`,
-            [shopId, actor.userId, slug, name],
+            [shopId, ownerUserId, slug, name],
           );
           await client.query(
             `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
              VALUES ($1, $2, 'owner')`,
-            [shopId, actor.userId],
+            [shopId, ownerUserId],
           );
           return result.rows[0];
         });
