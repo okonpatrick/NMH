@@ -39,6 +39,8 @@ The HTTP body-size cap is supported and enforced by the Node server. Rate limiti
 
 The HTTP server listens on the validated `HOST` and `PORT`. `GET /health/live` checks only process liveness; `GET /health/ready` verifies PostgreSQL connectivity and returns `503` while unavailable; `GET /health/metrics` reports aggregate in-process counters. Keep all health and metrics endpoints on a private/internal interface. See the [health, readiness, and operations guide](docs/observability/health-readiness.md) for response semantics and operational checks. Marketplace route authentication and broad role guards run before service dispatch, but marketplace operations remain unimplemented and return `501 FEATURE_NOT_IMPLEMENTED` after authorization. Resource ownership checks are still required before enabling those operations as production APIs.
 
+For local role seeding, supported sign-in, safe denied-request investigation, and known authorization limitations, see the [identity and authorization runbook](docs/operations/identity-authorization-runbook.md).
+
 See [database setup and migrations](docs/database/migrations.md) for migration commands, reset safeguards, schema guarantees, and index access patterns.
 
 ## Application and module layout
