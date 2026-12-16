@@ -3,7 +3,15 @@
 ## Local development flow
 
 1. Set `APP_ENV=development`, a loopback `DATABASE_URL` targeting `nmh_dev`, and a non-secret development `AUTH_TOKEN_SECRET` of at least 32 bytes. Run `npm run db:migrate` and `npm run db:seed`. The seed is deterministic and contains fictional customer, seller, and administrator records only; it does not provide passwords.
-2. Obtain a development credential only through the supported API: register with `POST /v1/identity/register`, then sign in with `POST /v1/identity/sign-in`. Registration creates a customer. To exercise seller/admin routes locally, grant roles using the approved local seed/migration workflow; never add a role through a public request or forge a token.
+2. Obtain a development credential only through the supported API: register with `POST /v1/identity/register`, then sign in with `POST /v1/identity/sign-in`. Registration creates a customer. To grant that registered account a local-only seller or administrator role, run the guarded provisioning command from the same local `nmh_dev` configuration:
+
+   ```powershell
+   $env:LOCAL_ROLE_EMAIL = "developer@example.test"
+   $env:LOCAL_ROLE = "seller" # or administrator
+   npm run db:grant-local-role
+   ```
+
+   The command accepts only `seller` or `administrator`, requires explicit `APP_ENV=development`, and refuses non-loopback databases or a database other than `nmh_dev`. It updates only an existing active account and uses parameterized SQL. Sign in again afterward so Identity resolves the new role. Never add a role through a public request or forge a token.
 3. Send the returned bearer token only in `Authorization: Bearer <token>`. Do not put tokens in source, query strings, logs, screenshots, or tickets.
 
 ## Investigating denials safely
