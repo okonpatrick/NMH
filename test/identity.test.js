@@ -286,6 +286,12 @@ test("sign-in returns a short-lived signed token and hides account lookup failur
   assert.equal(unknownAccount.status, 401);
   assert.deepEqual(unknownAccountBody, invalidPasswordBody);
 
+  state.users.get("casey@example.test").status = "suspended";
+  const suspendedAccount = await signIn("casey@example.test", password);
+  assert.equal(suspendedAccount.status, 401);
+  assert.deepEqual(await suspendedAccount.json(), invalidPasswordBody);
+  state.users.get("casey@example.test").status = "active";
+
   const successful = await signIn("CASEY@example.test", password);
   assert.equal(successful.status, 200);
   const body = await successful.json();
@@ -320,7 +326,7 @@ test("sign-in returns a short-lived signed token and hides account lookup failur
   const signInFailures = events.filter(
     (event) => event.event === "identity.sign_in_failed",
   );
-  assert.equal(signInFailures.length, 2);
+  assert.equal(signInFailures.length, 3);
   assert.ok(
     signInFailures.every(
       (event) =>
