@@ -140,6 +140,17 @@ export function registerRoutes(modules) {
       },
     ),
     route(
+      "DELETE",
+      /^\/v1\/seller\/shops\/([^/]+)\/listings\/([^/]+)$/,
+      modules.catalogue,
+      "archiveListing",
+      {
+        roles: ["seller"],
+        pathParamNames: ["shopId", "listingId"],
+        successStatus: 204,
+      },
+    ),
+    route(
       "POST",
       /^\/v1\/seller\/shops\/[^/]+\/listings\/[^/]+\/publication$/,
       modules.catalogue,

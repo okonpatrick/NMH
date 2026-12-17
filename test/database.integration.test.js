@@ -542,7 +542,7 @@ async function assertCatalogueOwnershipHttp(client) {
     const sellerList = await fetch(`${listingsUrl}?pageSize=1`, { headers: headersFor(sellerA) });
     assert.equal(sellerList.status, 200);
     const firstPage = await sellerList.json();
-    assert.deepEqual(firstPage.data.map((listing) => listing.id), [thirdListing.id]);
+    assert.deepEqual(firstPage.data.map((listing) => listing.id), [firstListing.id]);
     assert.equal(firstPage.page.pageSize, 1);
     assert.ok(firstPage.page.nextCursor);
     const secondPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(firstPage.page.nextCursor)}`, { headers: headersFor(sellerA) });
@@ -551,7 +551,7 @@ async function assertCatalogueOwnershipHttp(client) {
     assert.deepEqual(secondPageBody.data.map((listing) => listing.id), [secondListing.id]);
     const thirdPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(secondPageBody.page.nextCursor)}`, { headers: headersFor(sellerA) });
     assert.equal(thirdPage.status, 200);
-    assert.deepEqual((await thirdPage.json()).data.map((listing) => listing.id), [firstListing.id]);
+    assert.deepEqual((await thirdPage.json()).data.map((listing) => listing.id), [thirdListing.id]);
     for (const createdAt of ["2026-02-30T00:00:00.000000Z", "0000-01-01T00:00:00.000000Z"]) {
       const invalidCursorToken = Buffer.from(JSON.stringify({ createdAt, id: thirdListing.id })).toString("base64url");
       const invalidCursor = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(invalidCursorToken)}`, { headers: headersFor(sellerA) });
@@ -573,6 +573,7 @@ async function assertCatalogueOwnershipHttp(client) {
       () => fetch(`${baseUrl}/v1/seller/shops/${shopB}/listings`, { method: "POST", headers: headersFor(sellerA), body: JSON.stringify({ ...firstInput, slug: "stolen-listing" }) }),
       () => fetch(detailUrl, { headers: headersFor(sellerB) }),
       () => fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerB, "application/merge-patch+json"), body: JSON.stringify({ title: "Hijacked" }) }),
+      () => fetch(detailUrl, { method: "DELETE", headers: headersFor(sellerB) }),
     ]) {
       const response = await request();
       assert.equal(response.status, 404);
@@ -591,6 +592,35 @@ async function assertCatalogueOwnershipHttp(client) {
     const duplicate = await create(firstInput);
     assert.equal(duplicate.status, 409);
     assert.deepEqual(await duplicate.json(), { type: "about:blank", title: "Listing slug unavailable", status: 409, code: "LISTING_SLUG_UNAVAILABLE" });
+    const archive = await fetch(`${listingsUrl}/${thirdListing.id}`, {
+      method: "DELETE",
+      headers: headersFor(sellerA),
+    });
+    assert.equal(archive.status, 204);
+    assert.equal(await archive.text(), "");
+    assert.equal(
+      (await client.query("SELECT status FROM listings WHERE id = $1", [thirdListing.id])).rows[0].status,
+      "removed",
+    );
+    const activeSellerListings = await fetch(`${listingsUrl}?pageSize=100`, {
+      headers: headersFor(sellerA),
+    });
+    assert.deepEqual(
+      (await activeSellerListings.json()).data.map(({ id }) => id),
+      [firstListing.id, secondListing.id],
+    );
+    const removedSellerListings = await fetch(`${listingsUrl}?status=removed`, {
+      headers: headersFor(sellerA),
+    });
+    assert.deepEqual(
+      (await removedSellerListings.json()).data.map(({ id }) => id),
+      [thirdListing.id],
+    );
+    const repeatedArchive = await fetch(`${listingsUrl}/${thirdListing.id}`, {
+      method: "DELETE",
+      headers: headersFor(sellerA),
+    });
+    assert.equal(repeatedArchive.status, 204);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }

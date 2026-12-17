@@ -294,11 +294,11 @@ paths:
       tags: [Listings]
       operationId: listSellerListings
       summary: List listings in an owned shop
-      description: Requires a verified seller bearer token and ownership of shopId. Includes every lifecycle state unless status is supplied; orders deterministically by createdAt ascending, then id ascending. The opaque cursor is bound to the shop and filter.
+      description: Requires a verified seller bearer token and ownership of shopId. By default, returns all listings except terminally removed listings; supply status=removed to view archived listings. Orders deterministically by createdAt ascending, then id ascending. The opaque cursor is bound to the shop and filter.
       parameters:
         - name: status
           in: query
-          description: Filter by lifecycle state; omitted returns all states, including removed.
+          description: Filter by lifecycle state; omitted excludes removed listings.
           schema: {type: string, enum: [draft, published, paused, removed]}
         - {$ref: '#/components/parameters/PageSize'}
         - {$ref: '#/components/parameters/Cursor'}
