@@ -4,6 +4,10 @@ import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { TextDecoder } from "node:util";
 import { loadConfig } from "./config.js";
+import {
+  PersistenceError,
+  translatePersistenceError,
+} from "./database/persistence-errors.js";
 import { createPostgresDatabase, databaseErrorCode } from "./database/postgres.js";
 import { authenticateRequest } from "./http/authentication.js";
 import { hasAnyRole } from "./http/authorization.js";
@@ -49,6 +53,8 @@ const LOG_LEVEL_PRIORITY = { debug: 10, info: 20, warn: 30, error: 40 };
 const REQUIRED_LOG_EVENTS = new Set([
   "http.server_started",
   "http.request_completed",
+  "persistence.failure_translated",
+  "persistence.operation_failed",
   "identity.registration_failed",
   "identity.sign_in_failed",
   "identity.request_failed",
@@ -62,6 +68,7 @@ const SAFE_LOG_FIELDS = new Set([
   "request_id",
   "http_method",
   "route",
+  "operation",
   "status_code",
   "duration_ms",
   "environment",
@@ -70,6 +77,7 @@ const SAFE_LOG_FIELDS = new Set([
   "config_key",
   "reason",
   "error_code",
+  "database_error_code",
   "failure_category",
   "dependency",
   "outcome",
@@ -80,6 +88,20 @@ const SAFE_LOG_FIELDS = new Set([
 ]);
 const REQUEST_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PERSISTENCE_OPERATIONS = new Map([
+  ["applyForShop", "shop_application"],
+  ["createShop", "shop"],
+  ["listMyShops", "shop"],
+  ["getMyShop", "shop"],
+  ["updateMyShop", "shop"],
+  ["reviewApplication", "shop_application"],
+  ["decideApplication", "shop_application"],
+  ["listSellerListings", "listing"],
+  ["getSellerListing", "listing"],
+  ["createListing", "listing"],
+  ["updateListing", "listing"],
+  ["archiveListing", "listing"],
+]);
 
 export function createLogger(level) {
   function write(severity, event) {
@@ -526,8 +548,35 @@ export function createApplication({
       try {
         result = await matchedRoute.invoke({ body, actor }, url);
       } catch (error) {
-        if (error instanceof ShopsError || error instanceof CatalogueError) {
-          if (error.category === "inaccessible_or_missing") {
+        const resourceType = PERSISTENCE_OPERATIONS.get(matchedRoute.operation);
+        const persistenceError = error instanceof PersistenceError
+          ? error
+          : resourceType
+            ? translatePersistenceError(error, { resourceType })
+            : undefined;
+        const responseError = persistenceError ?? error;
+        if (
+          responseError instanceof ShopsError ||
+          responseError instanceof CatalogueError ||
+          responseError instanceof PersistenceError
+        ) {
+          if (responseError instanceof PersistenceError) {
+            logger.warn?.({
+              event: "persistence.failure_translated",
+              request_id: requestId,
+              operation: matchedRoute.operation,
+              outcome: responseError.status === 409
+                ? "conflict"
+                : responseError.status === 404
+                  ? "denied"
+                  : "rejected",
+              failure_category: responseError.category,
+              resource_type: responseError.resourceType,
+              error_code: responseError.code,
+              database_error_code: responseError.databaseErrorCode,
+            });
+          }
+          if (responseError.category === "inaccessible_or_missing") {
             logger.warn?.({
               event: "shops.ownership_denied",
               request_id: requestId,
@@ -535,26 +584,54 @@ export function createApplication({
               failure_category: error.category,
               resource_type: "shop",
             });
-          } else if (error.category === "slug_conflict") {
+          } else if (
+            responseError.category === "slug_conflict" &&
+            (responseError instanceof PersistenceError
+              ? responseError.resourceType === "shop"
+              : true)
+          ) {
             logger.warn?.({
               event: "shops.conflict",
               request_id: requestId,
               outcome: "conflict",
-              failure_category: error.category,
+              failure_category: responseError.category,
               resource_type: "shop",
-              error_code: error.code,
+              error_code: responseError.code,
             });
           }
           const problem = {
             type: "about:blank",
-            title: error.title,
-            status: error.status,
-            code: error.code,
+            title: responseError.title,
+            status: responseError.status,
+            code: responseError.code,
           };
-          if (error.errors) {
-            problem.errors = error.errors;
+          if (responseError.errors) {
+            problem.errors = responseError.errors;
           }
-          return sendProblem(response, error.status, problem, requestId);
+          return sendProblem(response, responseError.status, problem, requestId);
+        }
+        if (resourceType) {
+          const errorCode = databaseErrorCode(error);
+          logger.error?.({
+            event: "persistence.operation_failed",
+            request_id: requestId,
+            operation: matchedRoute.operation,
+            outcome: "failure",
+            failure_category: errorCode ? "database_failure" : "unexpected_failure",
+            resource_type: resourceType,
+            error_code: errorCode ?? "UNEXPECTED",
+          });
+          return sendProblem(
+            response,
+            500,
+            {
+              type: "about:blank",
+              title: "Internal error",
+              status: 500,
+              code: "INTERNAL_ERROR",
+            },
+            requestId,
+          );
         }
         if (matchedRoute.operation === "register" || matchedRoute.operation === "signIn") {
           if (error instanceof IdentityError) {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { throwTranslatedPersistenceError } from "../../database/persistence-errors.js";
 import { notImplemented } from "../not-implemented.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -70,12 +71,6 @@ function validateListing(body, { creating }) {
   }
   if (errors.length) throw validationError(errors);
   return values;
-}
-
-function mapConflict(error) {
-  if (error?.code === "23505" && error.constraint === "listings_shop_slug_uq") throw new CatalogueError({ status: 409, code: "LISTING_SLUG_UNAVAILABLE", title: "Listing slug unavailable" });
-  if (error?.code === "23503") throw inaccessibleListing();
-  throw error;
 }
 
 function requireSeller(actor) {
@@ -217,7 +212,7 @@ export function createCatalogueService({ database } = {}) {
         const result = await database.query(`INSERT INTO listings (id, shop_id, slug, title, description, unit_price, currency) SELECT $1, s.id, $2, $3, $4, $5, $6 FROM shops AS s WHERE s.id = $7 AND s.owner_user_id = $8 AND s.status = 'active' RETURNING id, shop_id AS "shopId", slug, title, description, unit_price::text AS "unitPrice", currency, status, created_at AS "createdAt", updated_at AS "updatedAt"`, [randomUUID(), values.slug, values.title, values.description, values.unitPrice, values.currency, shopId, actor.userId]);
         if (!result.rows.length) throw inaccessibleListing();
         return result.rows[0];
-      } catch (error) { mapConflict(error); }
+      } catch (error) { throwTranslatedPersistenceError(error, { resourceType: "listing" }); }
     },
     async updateListing({ actor, params, body }) {
       requireSeller(actor);
@@ -228,7 +223,7 @@ export function createCatalogueService({ database } = {}) {
         const result = await database.query(`UPDATE listings AS l SET slug = COALESCE($4, l.slug), title = COALESCE($5, l.title), description = COALESCE($6, l.description), unit_price = COALESCE($7, l.unit_price), currency = COALESCE($8, l.currency), updated_at = now() FROM shops AS s WHERE l.id = $1 AND l.shop_id = $2 AND s.id = l.shop_id AND s.owner_user_id = $3 AND s.status = 'active' RETURNING l.id, l.shop_id AS "shopId", l.slug, l.title, l.description, l.unit_price::text AS "unitPrice", l.currency, l.status, l.created_at AS "createdAt", l.updated_at AS "updatedAt"`, [listingId, shopId, actor.userId, values.slug ?? null, values.title ?? null, values.description ?? null, values.unitPrice ?? null, values.currency ?? null]);
         if (!result.rows.length) throw inaccessibleListing();
         return result.rows[0];
-      } catch (error) { mapConflict(error); }
+      } catch (error) { throwTranslatedPersistenceError(error, { resourceType: "listing" }); }
     },
     async archiveListing({ actor, params }) {
       requireSeller(actor);

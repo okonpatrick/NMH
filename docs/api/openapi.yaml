@@ -119,6 +119,13 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ShopApplication'}
+        '409':
+          description: The applicant already has a pending application or a concurrent persistence conflict prevented submission.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example: {type: 'about:blank', title: Application already pending, status: 409, code: APPLICATION_ALREADY_PENDING}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/admin/shop-applications/{applicationId}:
@@ -135,6 +142,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AdminShopApplication'}
+        '409': {$ref: '#/components/responses/Conflict'}
         '404':
           description: The application does not exist.
           content:
@@ -167,11 +175,12 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AdminShopApplication'}
         '409':
-          description: Application is already decided, its applicant is inactive, or its requested shop slug is unavailable. No decision or provisioning changes are committed.
+          description: Application is already decided, its applicant is inactive, its requested shop slug is unavailable, or a concurrent persistence conflict prevented the decision. No decision or provisioning changes are committed.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
               example: {type: 'about:blank', title: Conflict, status: 409, code: APPLICATION_ALREADY_DECIDED}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
         '404':
           description: The application does not exist.
           content:
@@ -219,7 +228,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Shop'}
         '409':
-          description: The shop slug is already in use.
+          description: The shop slug is already in use or a concurrent persistence conflict prevented the operation.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -275,7 +284,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: The requested shop slug is already in use.
+          description: The requested shop slug is already in use or a concurrent persistence conflict prevented the update.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -336,7 +345,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: A listing with the same slug already exists in this shop.
+          description: A listing with the same slug already exists in this shop or a concurrent persistence conflict prevented the operation.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -390,7 +399,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: The updated slug conflicts with another listing in the shop.
+          description: The updated slug conflicts with another listing in the shop or a concurrent persistence conflict prevented the update.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -413,7 +422,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: The listing cannot be removed in its current state.
+          description: The listing cannot be removed in its current state or a concurrent persistence conflict prevented the update.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -1176,7 +1185,7 @@ components:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Conflict:
-      description: Request conflicts with the current resource state.
+      description: Request conflicts with the current resource state or a concurrent persistence operation; codes remain stable and do not expose database details.
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
@@ -1232,7 +1241,7 @@ components:
           schema: {$ref: '#/components/schemas/Problem'}
           example: {type: 'about:blank', title: Validation failed, status: 422, code: VALIDATION_FAILED}
     ResourceConflict:
-      description: Listing state does not permit the requested lifecycle action.
+      description: A listing state or concurrent persistence conflict prevented the requested lifecycle action.
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
@@ -1241,6 +1250,8 @@ components:
               value: {type: 'about:blank', title: Conflict, status: 409, code: LISTING_STATE_CONFLICT}
             listingSlug:
               value: {type: 'about:blank', title: Conflict, status: 409, code: LISTING_SLUG_UNAVAILABLE}
+            persistence:
+              value: {type: 'about:blank', title: Resource conflict, status: 409, code: RESOURCE_CONFLICT}
     InternalError:
       description: Unexpected persistence or application failure; response contains no internal diagnostics.
       content:

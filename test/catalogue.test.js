@@ -302,6 +302,77 @@ test("catalogue validates input before persistence and maps listing conflicts", 
   await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body }), { code: "LISTING_SLUG_UNAVAILABLE" });
 });
 
+test("catalogue translates known database constraint and concurrency failures", async () => {
+  const actor = { userId: SELLER_A, roles: ["seller"] };
+  const body = { slug: "valid-slug", title: "Valid title", description: "", unitPrice: "1", currency: "NGN" };
+  const failures = [
+    {
+      code: "23514",
+      constraint: "listings_title_length",
+      status: 422,
+      responseCode: "VALIDATION_FAILED",
+      fieldCode: "INVALID_TITLE",
+      fieldPointer: "/title",
+    },
+    {
+      code: "22003",
+      table: "listings",
+      column: "unit_price",
+      status: 422,
+      responseCode: "VALIDATION_FAILED",
+      fieldCode: "INVALID_UNIT_PRICE",
+      fieldPointer: "/unitPrice",
+    },
+    {
+      code: "22001",
+      table: "listings",
+      column: "description",
+      status: 422,
+      responseCode: "VALIDATION_FAILED",
+      fieldCode: "INVALID_DESCRIPTION",
+      fieldPointer: "/description",
+    },
+    {
+      code: "23503",
+      constraint: "listings_shop_fk",
+      status: 404,
+      responseCode: "NOT_FOUND",
+    },
+    {
+      code: "40P01",
+      constraint: undefined,
+      status: 409,
+      responseCode: "RESOURCE_CONFLICT",
+    },
+  ];
+
+  for (const failure of failures) {
+    const databaseError = new Error("private SQL and constraint details");
+    databaseError.code = failure.code;
+    if (failure.constraint) databaseError.constraint = failure.constraint;
+    if (failure.table) databaseError.table = failure.table;
+    if (failure.column) databaseError.column = failure.column;
+    const catalogue = createCatalogueService({
+      database: { async query() { throw databaseError; } },
+    });
+    await assert.rejects(
+      () => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body }),
+      (error) => {
+        assert.equal(error.status, failure.status);
+        assert.equal(error.code, failure.responseCode);
+        assert.equal(error.databaseErrorCode, failure.code);
+        assert.equal(error.message.includes("private SQL"), false);
+        assert.equal(error.constraint, undefined);
+        if (failure.fieldCode) {
+          assert.equal(error.errors[0].code, failure.fieldCode);
+          assert.equal(error.errors[0].pointer, failure.fieldPointer);
+        }
+        return true;
+      },
+    );
+  }
+});
+
 test("catalogue HTTP boundary authenticates, validates, and hides foreign seller listings", async () => {
   const database = createDatabase();
   const defaults = createModuleServices({ database, authTokenSecret: TOKEN_SECRET });

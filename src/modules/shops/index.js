@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { throwTranslatedPersistenceError } from "../../database/persistence-errors.js";
 import { notImplemented } from "../not-implemented.js";
 
 const SHOP_ID_PATTERN =
@@ -275,33 +276,6 @@ async function inTransaction(database, operation) {
   }
 }
 
-function mapApplicationConflict(error) {
-  if (
-    error?.code === "23505" &&
-    error.constraint === "shop_applications_one_pending_per_applicant_uq"
-  ) {
-    throw new ShopsError({
-      status: 409,
-      code: "APPLICATION_ALREADY_PENDING",
-      title: "Application already pending",
-      category: "application_conflict",
-    });
-  }
-  throw error;
-}
-
-function mapSlugConflict(error) {
-  if (error?.code === "23505" && error.constraint === "shops_slug_uq") {
-    throw new ShopsError({
-      status: 409,
-      code: "SHOP_SLUG_UNAVAILABLE",
-      title: "Shop slug unavailable",
-      category: "slug_conflict",
-    });
-  }
-  throw error;
-}
-
 const SHOP_COLUMNS = `id, name, slug, status, created_at AS "createdAt"`;
 const APPLICATION_COLUMNS = `
   application.id,
@@ -375,7 +349,7 @@ export function createShopsService({ database } = {}) {
         );
         return result.rows[0];
       } catch (error) {
-        mapApplicationConflict(error);
+        throwTranslatedPersistenceError(error, { resourceType: "shop_application" });
       }
     },
     async createShop({ actor, body }) {
@@ -399,7 +373,7 @@ export function createShopsService({ database } = {}) {
           return result.rows[0];
         });
       } catch (error) {
-        mapSlugConflict(error);
+        throwTranslatedPersistenceError(error, { resourceType: "shop" });
       }
     },
     async listMyShops({ actor }) {
@@ -453,7 +427,7 @@ export function createShopsService({ database } = {}) {
         }
         return result.rows[0];
       } catch (error) {
-        mapSlugConflict(error);
+        throwTranslatedPersistenceError(error, { resourceType: "shop" });
       }
     },
     getPublicShop: () => notImplemented("shops", "getPublicShop"),
@@ -572,7 +546,7 @@ export function createShopsService({ database } = {}) {
           });
         });
       } catch (error) {
-        mapSlugConflict(error);
+        throwTranslatedPersistenceError(error, { resourceType: "shop" });
       }
     },
   });
