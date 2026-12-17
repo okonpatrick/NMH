@@ -2,9 +2,9 @@
 
 Tested branch: `sprint/month-02-2-d88b9711`
 
-Tested and reviewed source revision: `9caab28eeb125505537cd61be5ff997ef7c42d71`
+Tested and reviewed executable-source revision: `0ebd120c8ef2d5adad74fed8a96711f590bfc7a1`
 
-The receipt was rerun at this revision. A later receipt-only follow-up commit may update this document; it does not change executable test or implementation sources.
+This receipt was rerun at this revision on 2026-12-17. A receipt-only follow-up commit may update this document; it does not change executable test or implementation sources.
 
 ## Environment
 
@@ -14,7 +14,7 @@ The receipt was rerun at this revision. A later receipt-only follow-up commit ma
 - Container image: `postgres:18`
 - PostgreSQL: `18.7`
 - Database: disposable `nmh_test` (the database name contains `test`)
-- `TEST_DATABASE_URL`: set only in the test process; credentials are intentionally not recorded here
+- `TEST_DATABASE_URL`: set only in the test process to the dedicated disposable test database; credentials are intentionally not recorded here
 
 ## Commands
 
@@ -26,6 +26,8 @@ node --test --test-concurrency=1
 python -m openapi_spec_validator docs/api/openapi.yaml
 git diff --check
 ```
+
+The full Node suite was run with `TEST_DATABASE_URL` set to the dedicated Docker test database. The integration run was also run with that variable set.
 
 ## Results
 
@@ -66,4 +68,4 @@ At the reviewed head, the authoritative source files have these SHA-256 hashes:
 | `0cfa6eba903f619ccda6efcf532763acbabdd4b75ddfabd7525546684f419df8` | `src/modules/catalogue/index.js` |
 | `4446dd41d0b1930a669029f93ebfb2b92c9fe0a3b3e73f05f36832f5b99a143a` | `docs/api/openapi.yaml` |
 
-Complete files on GitHub: [tests and routes](https://github.com/okonpatrick/NMH/tree/9caab28eeb125505537cd61be5ff997ef7c42d71), [OpenAPI](https://github.com/okonpatrick/NMH/blob/9caab28eeb125505537cd61be5ff997ef7c42d71/docs/api/openapi.yaml).
+Complete files on GitHub: [tests and routes](https://github.com/okonpatrick/NMH/tree/0ebd120c8ef2d5adad74fed8a96711f590bfc7a1), [OpenAPI](https://github.com/okonpatrick/NMH/blob/0ebd120c8ef2d5adad74fed8a96711f590bfc7a1/docs/api/openapi.yaml).
