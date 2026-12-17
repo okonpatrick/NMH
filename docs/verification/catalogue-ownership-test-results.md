@@ -2,7 +2,9 @@
 
 Tested branch: `sprint/month-02-2-d88b9711`
 
-Tested commit: `ebff08eab5081f97d7c54bdd72a3ef6403f60334`
+Tested source revision: `a5211d6fd5d4c649ed919fcd8674c52f0fea452d`
+
+This revision is the tested source snapshot. A later evidence/documentation commit may add only verification packaging; it must not be presented as the source revision that produced this run.
 
 ## Environment
 
@@ -48,3 +50,5 @@ The following complete files are part of this branch and are the authoritative s
 - Verification narrative: [sprint-month-02-2-catalogue-ownership.md](./sprint-month-02-2-catalogue-ownership.md)
 
 The source files and this receipt should be included together when the submitted snapshot is reviewed. This receipt records observed results; it does not replace the linked executable sources.
+
+For snapshot systems that do not expose repository files reliably, the same listed executable tests and implementation sources are packaged as [catalogue-ownership-review-sources.zip](./catalogue-ownership-review-sources.zip). The archive is review packaging; the repository files remain the authoritative versions.
