@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { throwTranslatedPersistenceError } from "../../database/persistence-errors.js";
 import { notImplemented } from "../not-implemented.js";
 
 const SHOP_ID_PATTERN =
@@ -275,33 +276,6 @@ async function inTransaction(database, operation) {
   }
 }
 
-function mapApplicationConflict(error) {
-  if (
-    error?.code === "23505" &&
-    error.constraint === "shop_applications_one_pending_per_applicant_uq"
-  ) {
-    throw new ShopsError({
-      status: 409,
-      code: "APPLICATION_ALREADY_PENDING",
-      title: "Application already pending",
-      category: "application_conflict",
-    });
-  }
-  throw error;
-}
-
-function mapSlugConflict(error) {
-  if (error?.code === "23505" && error.constraint === "shops_slug_uq") {
-    throw new ShopsError({
-      status: 409,
-      code: "SHOP_SLUG_UNAVAILABLE",
-      title: "Shop slug unavailable",
-      category: "slug_conflict",
-    });
-  }
-  throw error;
-}
-
 const SHOP_COLUMNS = `id, name, slug, status, created_at AS "createdAt"`;
 const APPLICATION_COLUMNS = `
   application.id,
@@ -375,12 +349,13 @@ export function createShopsService({ database } = {}) {
         );
         return result.rows[0];
       } catch (error) {
-        mapApplicationConflict(error);
+        throwTranslatedPersistenceError(error, { resourceType: "shop_application" });
       }
     },
     async createShop({ actor, body }) {
       requireSeller(actor);
       const { name, slug } = validateShopBody(body, { creating: true });
+      const ownerUserId = actor.userId;
       const shopId = randomUUID();
       try {
         return await inTransaction(database, async (client) => {
@@ -388,17 +363,17 @@ export function createShopsService({ database } = {}) {
             `INSERT INTO shops (id, owner_user_id, slug, name, status)
              VALUES ($1, $2, $3, $4, 'active')
              RETURNING ${SHOP_COLUMNS}`,
-            [shopId, actor.userId, slug, name],
+            [shopId, ownerUserId, slug, name],
           );
           await client.query(
             `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
              VALUES ($1, $2, 'owner')`,
-            [shopId, actor.userId],
+            [shopId, ownerUserId],
           );
           return result.rows[0];
         });
       } catch (error) {
-        mapSlugConflict(error);
+        throwTranslatedPersistenceError(error, { resourceType: "shop" });
       }
     },
     async listMyShops({ actor }) {
@@ -452,7 +427,7 @@ export function createShopsService({ database } = {}) {
         }
         return result.rows[0];
       } catch (error) {
-        mapSlugConflict(error);
+        throwTranslatedPersistenceError(error, { resourceType: "shop" });
       }
     },
     getPublicShop: () => notImplemented("shops", "getPublicShop"),
@@ -571,7 +546,7 @@ export function createShopsService({ database } = {}) {
           });
         });
       } catch (error) {
-        mapSlugConflict(error);
+        throwTranslatedPersistenceError(error, { resourceType: "shop" });
       }
     },
   });

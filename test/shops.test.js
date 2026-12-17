@@ -45,7 +45,11 @@ function copyState(state) {
   };
 }
 
-function createShopDatabase({ failMembershipOnce = false } = {}) {
+function createShopDatabase({
+  failMembershipOnce = false,
+  applicationInsertFailure,
+  shopInsertFailure,
+} = {}) {
   const committed = {
     shops: new Map(),
     memberships: new Set(),
@@ -59,6 +63,12 @@ function createShopDatabase({ failMembershipOnce = false } = {}) {
   async function execute(statement, values, state) {
     const sql = statement.replace(/\s+/g, " ").trim();
     if (sql.startsWith("INSERT INTO shop_applications")) {
+      if (applicationInsertFailure) {
+        const error = new Error(applicationInsertFailure.message);
+        error.code = applicationInsertFailure.code;
+        error.constraint = applicationInsertFailure.constraint;
+        throw error;
+      }
       const [id, applicantUserId, name, slug, description] = values;
       const application = {
         id,
@@ -134,6 +144,12 @@ function createShopDatabase({ failMembershipOnce = false } = {}) {
     }
     if (sql.startsWith("INSERT INTO shops")) {
       const [id, ownerUserId, slug, name] = values;
+      if (shopInsertFailure) {
+        const error = new Error(shopInsertFailure.message);
+        error.code = shopInsertFailure.code;
+        error.constraint = shopInsertFailure.constraint;
+        throw error;
+      }
       if ([...state.shops.values()].some((shop) => shop.slug === slug)) {
         const error = new Error("duplicate slug");
         error.code = "23505";
@@ -154,7 +170,10 @@ function createShopDatabase({ failMembershipOnce = false } = {}) {
     if (sql.startsWith("INSERT INTO shop_memberships")) {
       if (shouldFailMembership) {
         shouldFailMembership = false;
-        throw new Error("simulated membership persistence failure");
+        const error = new Error("private persistence details must not escape");
+        error.code = "23505";
+        error.constraint = "private_membership_constraint";
+        throw error;
       }
       const [shopId, userId] = values;
       const shop = state.shops.get(shopId);
@@ -279,7 +298,9 @@ async function startServer(database, events) {
       warn(event) {
         events.push(event);
       },
-      error() {},
+      error(event) {
+        events.push(event);
+      },
     },
   });
   servers.add(server);
@@ -327,6 +348,7 @@ test("shop creation, reads, and updates are scoped to the verified seller", asyn
     createdAt: "2026-12-15T12:00:00.000Z",
   });
   const shopId = createdShop.id;
+  assert.equal(database.snapshot().shops.get(shopId).ownerUserId, SELLER_A);
   assert.ok(database.snapshot().memberships.has(`${shopId}:${SELLER_A}`));
 
   for (const userId of [CUSTOMER, ADMIN]) {
@@ -355,6 +377,29 @@ test("shop creation, reads, and updates are scoped to the verified seller", asyn
   assert.equal(update.status, 200);
   const updatedShop = await update.json();
   assert.equal(updatedShop.name, "Riley's Local Orchard");
+
+  for (const body of [
+    { name: "x".repeat(121) },
+    { slug: "Invalid-Slug" },
+    { ownerUserId: SELLER_B },
+    {},
+  ]) {
+    const invalidUpdate = await fetch(`${baseUrl}/v1/seller/shops/${shopId}`, {
+      method: "PATCH",
+      headers: authHeaders(SELLER_A, true),
+      body: JSON.stringify(body),
+    });
+    assert.equal(invalidUpdate.status, 422);
+    assert.equal((await invalidUpdate.json()).code, "VALIDATION_FAILED");
+  }
+  const unchangedAfterInvalidUpdate = await fetch(
+    `${baseUrl}/v1/seller/shops/${shopId}`,
+    { headers: authHeaders(SELLER_A) },
+  );
+  assert.equal(
+    (await unchangedAfterInvalidUpdate.json()).name,
+    "Riley's Local Orchard",
+  );
 
   const foreignRead = await fetch(`${baseUrl}/v1/seller/shops/${shopId}`, {
     headers: authHeaders(SELLER_B),
@@ -428,6 +473,35 @@ test("shop routes reject non-sellers and client-supplied ownership fields", asyn
   assert.equal((await forgedOwner.json()).code, "VALIDATION_FAILED");
   assert.equal(database.snapshot().shops.size, 0);
 
+  for (const body of [
+    { slug: "missing-name" },
+    { name: "x".repeat(121), slug: "long-name" },
+    { name: "Valid name", slug: "a".repeat(81) },
+    { name: "Valid name", slug: "Invalid-Slug" },
+  ]) {
+    const invalid = await fetch(`${baseUrl}/v1/seller/shops`, {
+      method: "POST",
+      headers: authHeaders(SELLER_A, true),
+      body: JSON.stringify(body),
+    });
+    assert.equal(invalid.status, 422);
+    assert.equal((await invalid.json()).code, "VALIDATION_FAILED");
+  }
+  assert.equal(database.snapshot().shops.size, 0);
+
+  const maximumLengthShop = await fetch(`${baseUrl}/v1/seller/shops`, {
+    method: "POST",
+    headers: authHeaders(SELLER_A, true),
+    body: JSON.stringify({
+      name: "😀".repeat(120),
+      slug: "a".repeat(80),
+    }),
+  });
+  assert.equal(maximumLengthShop.status, 201);
+  const maximumLengthShopBody = await maximumLengthShop.json();
+  assert.equal([...maximumLengthShopBody.name].length, 120);
+  assert.equal(maximumLengthShopBody.slug.length, 80);
+
   const duplicateSlug = await fetch(`${baseUrl}/v1/seller/shops`, {
     method: "POST",
     headers: authHeaders(SELLER_A, true),
@@ -441,7 +515,193 @@ test("shop routes reject non-sellers and client-supplied ownership fields", asyn
   });
   assert.equal(duplicate.status, 409);
   assert.equal((await duplicate.json()).code, "SHOP_SLUG_UNAVAILABLE");
-  assert.equal(database.snapshot().shops.size, 1);
+  assert.equal(database.snapshot().shops.size, 2);
+
+  const secondShop = await fetch(`${baseUrl}/v1/seller/shops`, {
+    method: "POST",
+    headers: authHeaders(SELLER_B, true),
+    body: JSON.stringify({ name: "Second Shop", slug: "second-shop" }),
+  });
+  assert.equal(secondShop.status, 201);
+  const secondShopId = (await secondShop.json()).id;
+  const duplicateUpdate = await fetch(
+    `${baseUrl}/v1/seller/shops/${secondShopId}`,
+    {
+      method: "PATCH",
+      headers: authHeaders(SELLER_B, true),
+      body: JSON.stringify({ slug: "shared-slug" }),
+    },
+  );
+  assert.equal(duplicateUpdate.status, 409);
+  assert.equal((await duplicateUpdate.json()).code, "SHOP_SLUG_UNAVAILABLE");
+
+  const minimumLengthUpdate = await fetch(
+    `${baseUrl}/v1/seller/shops/${secondShopId}`,
+    {
+      method: "PATCH",
+      headers: authHeaders(SELLER_B, true),
+      body: JSON.stringify({ name: "A", slug: "a1" }),
+    },
+  );
+  assert.equal(minimumLengthUpdate.status, 200);
+  const minimumLengthShop = await minimumLengthUpdate.json();
+  assert.equal(minimumLengthShop.name, "A");
+  assert.equal(minimumLengthShop.slug, "a1");
+
+  const conflictEvents = events.filter((event) => event.event === "shops.conflict");
+  assert.equal(conflictEvents.length, 2);
+  for (const event of conflictEvents) {
+    assert.deepEqual(event, {
+      event: "shops.conflict",
+      request_id: event.request_id,
+      outcome: "conflict",
+      failure_category: "slug_conflict",
+      resource_type: "shop",
+      error_code: "SHOP_SLUG_UNAVAILABLE",
+    });
+    assert.equal(JSON.stringify(event).includes("shared-slug"), false);
+    assert.equal(JSON.stringify(event).includes(SELLER_A), false);
+  }
+});
+
+test("unexpected shop persistence failures return a problem response and roll back", async () => {
+  const database = createShopDatabase({ failMembershipOnce: true });
+  const events = [];
+  const baseUrl = await startServer(database, events);
+  const response = await fetch(`${baseUrl}/v1/seller/shops`, {
+    method: "POST",
+    headers: authHeaders(SELLER_A, true),
+    body: JSON.stringify({ name: "Failed Shop", slug: "failed-shop" }),
+  });
+
+  assert.equal(response.status, 500);
+  assert.equal(
+    response.headers.get("content-type"),
+    "application/problem+json; charset=utf-8",
+  );
+  assert.deepEqual(await response.json(), {
+    type: "about:blank",
+    title: "Internal error",
+    status: 500,
+    code: "INTERNAL_ERROR",
+  });
+  assert.equal(database.snapshot().shops.size, 0);
+  assert.equal(database.snapshot().memberships.size, 0);
+  assert.deepEqual(
+    events.find((event) => event.event === "persistence.operation_failed"),
+    {
+      event: "persistence.operation_failed",
+      request_id: response.headers.get("x-request-id"),
+      operation: "createShop",
+      outcome: "failure",
+      failure_category: "database_failure",
+      resource_type: "shop",
+      error_code: "23505",
+    },
+  );
+  assert.equal(JSON.stringify(events).includes("private persistence details"), false);
+  assert.equal(JSON.stringify(events).includes("private_membership_constraint"), false);
+});
+
+test("known shop check violations return validation errors and roll back provisioning", async () => {
+  const database = createShopDatabase({
+    shopInsertFailure: {
+      code: "23514",
+      constraint: "shops_slug_valid",
+      message: "private schema details",
+    },
+  });
+  const events = [];
+  const baseUrl = await startServer(database, events);
+  const applicationResponse = await fetch(`${baseUrl}/v1/seller/shop-applications`, {
+    method: "POST",
+    headers: authHeaders(CUSTOMER, true),
+    body: JSON.stringify({
+      name: "Applicant Shop",
+      slug: "applicant-shop",
+      description: "Application details",
+    }),
+  });
+  assert.equal(applicationResponse.status, 201);
+  const application = await applicationResponse.json();
+  const response = await fetch(
+    `${baseUrl}/v1/admin/shop-applications/${application.id}/decision`,
+    {
+      method: "POST",
+      headers: authHeaders(ADMIN, true),
+      body: JSON.stringify({ decision: "approve", reason: "Verified" }),
+    },
+  );
+
+  assert.equal(response.status, 422);
+  const problem = await response.json();
+  assert.equal(problem.code, "VALIDATION_FAILED");
+  assert.deepEqual(problem.errors, [{
+    code: "INVALID_SLUG",
+    message: "Shop slug must use 2 to 80 lowercase letters, numbers, or hyphens.",
+    pointer: "/slug",
+  }]);
+  const snapshot = database.snapshot();
+  assert.equal(snapshot.shops.size, 0);
+  assert.equal(snapshot.memberships.size, 0);
+  assert.equal(snapshot.sellerRoles.has(CUSTOMER), false);
+  assert.equal(snapshot.applications.get(application.id).status, "pending");
+  assert.equal(snapshot.audit.length, 0);
+  assert.equal(response.headers.get("content-type"), "application/problem+json; charset=utf-8");
+  assert.equal(JSON.stringify(problem).includes("private schema details"), false);
+  assert.equal(JSON.stringify(events).includes("private schema details"), false);
+  assert.deepEqual(
+    events.find((event) => event.event === "persistence.failure_translated"),
+    {
+      event: "persistence.failure_translated",
+      request_id: response.headers.get("x-request-id"),
+      operation: "decideApplication",
+      outcome: "rejected",
+      failure_category: "constrained_value",
+      resource_type: "shop",
+      error_code: "VALIDATION_FAILED",
+      database_error_code: "23514",
+    },
+  );
+});
+
+test("pending application uniqueness maps to a stable safe conflict", async () => {
+  const database = createShopDatabase({
+    applicationInsertFailure: {
+      code: "23505",
+      constraint: "shop_applications_one_pending_per_applicant_uq",
+      message: "private application constraint details",
+    },
+  });
+  const events = [];
+  const baseUrl = await startServer(database, events);
+  const response = await fetch(`${baseUrl}/v1/seller/shop-applications`, {
+    method: "POST",
+    headers: authHeaders(CUSTOMER, true),
+    body: JSON.stringify({
+      name: "Applicant Shop",
+      slug: "applicant-shop",
+      description: "Application details",
+    }),
+  });
+
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, "APPLICATION_ALREADY_PENDING");
+  assert.equal(database.snapshot().applications.size, 0);
+  assert.equal(JSON.stringify(events).includes("private application constraint details"), false);
+  assert.deepEqual(
+    events.find((event) => event.event === "persistence.failure_translated"),
+    {
+      event: "persistence.failure_translated",
+      request_id: response.headers.get("x-request-id"),
+      operation: "applyForShop",
+      outcome: "conflict",
+      failure_category: "application_conflict",
+      resource_type: "shop_application",
+      error_code: "APPLICATION_ALREADY_PENDING",
+      database_error_code: "23505",
+    },
+  );
 });
 
 test("administrators review and decide applications with audited atomic outcomes", async () => {
@@ -610,7 +870,16 @@ test("failed application approval rolls back role, shop, membership, decision, a
     },
   );
   assert.equal(failedApproval.status, 500);
-  assert.equal((await failedApproval.json()).error.code, "INTERNAL_ERROR");
+  assert.equal(
+    failedApproval.headers.get("content-type"),
+    "application/problem+json; charset=utf-8",
+  );
+  assert.deepEqual(await failedApproval.json(), {
+    type: "about:blank",
+    title: "Internal error",
+    status: 500,
+    code: "INTERNAL_ERROR",
+  });
   const state = database.snapshot();
   assert.equal(state.applications.get(application.id).status, "pending");
   assert.equal(state.sellerRoles.has(CUSTOMER), false);

@@ -10,6 +10,7 @@ const SELLER_A = "10000000-0000-4000-8000-000000000002";
 const SELLER_B = "10000000-0000-4000-8000-000000000003";
 const SHOP_A = "20000000-0000-4000-8000-000000000001";
 const SHOP_B = "20000000-0000-4000-8000-000000000002";
+const SHOP_MISSING = "20000000-0000-4000-8000-000000000003";
 const TOKEN_SECRET = "catalogue-http-test-secret-with-32-bytes";
 
 function createToken(userId) {
@@ -47,6 +48,17 @@ function createDatabase() {
         listings.set(id, listing);
         return { rows: [row(listing)] };
       }
+      if (sql.includes("SET status = 'removed'")) {
+        const [listingId, shopId, actorId] = values;
+        const listing = listings.get(listingId);
+        const shop = shops.get(shopId);
+        if (!listing || listing.shopId !== shopId || shop?.ownerUserId !== actorId) return { rows: [] };
+        if (listing.status !== "removed") {
+          listing.updatedAt = "2026-12-16T12:02:00.000Z";
+        }
+        listing.status = "removed";
+        return { rows: [{ id: listingId }] };
+      }
       if (sql.startsWith("UPDATE listings AS l")) {
         const [listingId, shopId, actorId, slug, title, description, unitPrice, currency] = values;
         const listing = listings.get(listingId);
@@ -67,9 +79,15 @@ function createDatabase() {
         const shop = shops.get(shopId);
         return { rows: listing?.shopId === shopId && shop?.ownerUserId === actorId ? [row(listing)] : [] };
       }
-      if (sql.startsWith("SELECT") && sql.includes("l.shop_id = $1")) {
-        const [shopId, actorId] = values;
-        return { rows: shops.get(shopId)?.ownerUserId === actorId ? [...listings.values()].filter((listing) => listing.shopId === shopId).map(row) : [] };
+      if (sql.startsWith("SELECT") && sql.includes("FROM shops AS s LEFT JOIN listings AS l")) {
+        const [shopId, actorId, , , status] = values;
+        const shop = shops.get(shopId);
+        if (shop?.ownerUserId !== actorId) return { rows: [] };
+        const data = [...listings.values()].filter((listing) =>
+          listing.shopId === shopId &&
+          (status ? listing.status === status : listing.status !== "removed"),
+        );
+        return { rows: data.length ? data.map(row) : [{ id: null }] };
       }
       throw new Error(`Unexpected SQL: ${sql}`);
     },
@@ -96,8 +114,27 @@ test("catalogue operations scope listings to the verified shop owner", async () 
     () => catalogue.getSellerListing({ actor: otherSeller, params: { shopId: SHOP_A, listingId: listing.id } }),
     () => catalogue.updateListing({ actor: otherSeller, params: { shopId: SHOP_A, listingId: listing.id }, body: { title: "Hijacked" } }),
     () => catalogue.updateListing({ actor: owner, params: { shopId: SHOP_B, listingId: listing.id }, body: { title: "Wrong route shop" } }),
+    () => catalogue.archiveListing({ actor: otherSeller, params: { shopId: SHOP_A, listingId: listing.id } }),
+    () => catalogue.archiveListing({ actor: owner, params: { shopId: SHOP_B, listingId: listing.id } }),
   ]) await assert.rejects(operation, { code: "NOT_FOUND" });
   assert.equal(database.listings.get(listing.id).title, "Orchard Apple Crate");
+
+  await catalogue.archiveListing({ actor: owner, params: { shopId: SHOP_A, listingId: listing.id } });
+  assert.equal(database.listings.get(listing.id).status, "removed");
+  assert.deepEqual(await catalogue.listSellerListings({ actor: owner, params: { shopId: SHOP_A } }), {
+    data: [],
+    page: { pageSize: 20 },
+  });
+  assert.deepEqual(
+    (await catalogue.listSellerListings({
+      actor: owner,
+      params: { shopId: SHOP_A },
+      query: { status: "removed" },
+    })).data.map(({ id }) => id),
+    [listing.id],
+  );
+  await catalogue.archiveListing({ actor: owner, params: { shopId: SHOP_A, listingId: listing.id } });
+  assert.equal(database.listings.get(listing.id).status, "removed");
 });
 
 test("catalogue rejects impossible cursor dates before querying", async () => {
@@ -108,27 +145,232 @@ test("catalogue rejects impossible cursor dates before querying", async () => {
   for (const createdAt of ["2026-02-30T00:00:00.000000Z", "0000-01-01T00:00:00.000000Z"]) {
     const invalid = Buffer.from(JSON.stringify({ createdAt, id: listing.id })).toString("base64url");
     await assert.rejects(() => catalogue.listSellerListings({ actor, params: { shopId: SHOP_A }, query: { cursor: invalid } }), (error) => {
-      assert.equal(error.status, 422);
-      assert.equal(error.code, "VALIDATION_FAILED");
-      assert.deepEqual(error.errors, [{ code: "INVALID_PAGE_CONTROL", message: "Cursor is invalid.", pointer: "/query/cursor" }]);
+      assert.equal(error.status, 400);
+      assert.equal(error.code, "INVALID_REQUEST");
       return true;
     });
   }
-  const valid = Buffer.from(JSON.stringify({ createdAt: "2026-12-16T00:00:00.000100Z", id: listing.id })).toString("base64url");
+  const valid = Buffer.from(JSON.stringify({
+    createdAt: "2026-12-16T00:00:00.000100Z",
+    id: listing.id,
+    shopId: SHOP_A,
+    status: null,
+    pageSize: 1,
+  })).toString("base64url");
   const page = await catalogue.listSellerListings({ actor, params: { shopId: SHOP_A }, query: { pageSize: "1", cursor: valid } });
   assert.deepEqual(page.data.map((row) => row.id), [listing.id]);
   assert.equal(page.page.pageSize, 1);
+  const mismatchedScope = Buffer.from(JSON.stringify({
+    createdAt: "2026-12-16T00:00:00.000100Z",
+    id: listing.id,
+    shopId: SHOP_B,
+    status: null,
+    pageSize: 1,
+  })).toString("base64url");
+  await assert.rejects(
+    () => catalogue.listSellerListings({
+      actor,
+      params: { shopId: SHOP_A },
+      query: { pageSize: "1", cursor: mismatchedScope },
+    }),
+    { status: 400, code: "INVALID_REQUEST" },
+  );
+});
+
+test("seller catalogue pages use bounded stable cursors scoped to shop and filters", async () => {
+  const rows = [
+    { id: "30000000-0000-4000-8000-000000000001", shopId: SHOP_A, title: "First", cursorCreatedAt: "2026-12-16T00:00:00.000001Z" },
+    { id: "30000000-0000-4000-8000-000000000002", shopId: SHOP_A, title: "Second", cursorCreatedAt: "2026-12-16T00:00:00.000001Z" },
+    { id: "30000000-0000-4000-8000-000000000003", shopId: SHOP_A, title: "Third", cursorCreatedAt: "2026-12-16T00:00:00.000002Z" },
+  ];
+  const queries = [];
+  const database = {
+    async query(statement, values) {
+      queries.push({ statement, values });
+      return { rows: queries.length === 1 ? rows.slice(0, 3) : rows.slice(2) };
+    },
+  };
+  const catalogue = createCatalogueService({ database });
+  const actor = { userId: SELLER_A, roles: ["seller"] };
+  const firstPage = await catalogue.listSellerListings({
+    actor,
+    params: { shopId: SHOP_A },
+    query: { pageSize: "2", status: "published" },
+  });
+  assert.deepEqual(firstPage.data.map(({ id }) => id), rows.slice(0, 2).map(({ id }) => id));
+  assert.equal(firstPage.page.pageSize, 2);
+  assert.ok(firstPage.page.nextCursor);
+  const cursorData = JSON.parse(Buffer.from(firstPage.page.nextCursor, "base64url").toString("utf8"));
+  assert.deepEqual(cursorData, {
+    createdAt: rows[1].cursorCreatedAt,
+    id: rows[1].id,
+    shopId: SHOP_A,
+    status: "published",
+    pageSize: 2,
+  });
+  assert.match(queries[0].statement, /s\.owner_user_id = \$2/);
+  assert.match(queries[0].statement, /ORDER BY l\.created_at, l\.id/);
+  assert.deepEqual(queries[0].values, [SHOP_A, SELLER_A, null, null, "published", 3]);
+
+  const secondPage = await catalogue.listSellerListings({
+    actor,
+    params: { shopId: SHOP_A },
+    query: { pageSize: "2", status: "published", cursor: firstPage.page.nextCursor },
+  });
+  assert.deepEqual(secondPage.data.map(({ id }) => id), [rows[2].id]);
+  assert.equal(secondPage.page.pageSize, 2);
+  assert.equal(secondPage.page.nextCursor, undefined);
+  assert.equal(queries[1].values[2], rows[1].cursorCreatedAt);
+  assert.equal(queries[1].values[3], rows[1].id);
+
+  for (const query of [
+    { pageSize: "0" },
+    { pageSize: "101" },
+    { pageSize: "1.5" },
+    { status: "not-a-status" },
+    { shopId: SHOP_B },
+  ]) {
+    await assert.rejects(
+      () => catalogue.listSellerListings({ actor, params: { shopId: SHOP_A }, query }),
+      { status: 400, code: "INVALID_REQUEST" },
+    );
+  }
+  await assert.rejects(
+    () => catalogue.listSellerListings({
+      actor,
+      params: { shopId: SHOP_A },
+      query: { pageSize: "1", status: "published", cursor: firstPage.page.nextCursor },
+    }),
+    { status: 400, code: "INVALID_REQUEST" },
+  );
+  assert.equal(queries.length, 2);
+  await assert.rejects(
+    () => catalogue.listSellerListings({
+      actor,
+      params: { shopId: SHOP_A },
+      query: {
+        pageSize: "2",
+        status: "published",
+        cursor: `${firstPage.page.nextCursor}!`,
+      },
+    }),
+    { status: 400, code: "INVALID_REQUEST" },
+  );
+  assert.equal(queries.length, 2);
 });
 
 test("catalogue validates input before persistence and maps listing conflicts", async () => {
   const database = createDatabase();
   const catalogue = createCatalogueService({ database });
   const actor = { userId: SELLER_A, roles: ["seller"] };
-  await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "Bad Slug", title: "", description: "x", unitPrice: "-1", currency: "ngn", shopId: SHOP_B } }), { code: "VALIDATION_FAILED" });
+  const requiredBody = { slug: "valid-slug", title: "Invalid", description: "x", unitPrice: "1", currency: "NGN" };
+  for (const body of [
+    { slug: "missing-title", description: "", unitPrice: "1", currency: "NGN" },
+    { ...requiredBody, slug: "bad slug" },
+    { ...requiredBody, title: "" },
+    { ...requiredBody, title: "x".repeat(141) },
+    { ...requiredBody, status: "published" },
+    { ...requiredBody, unitPrice: "10000000000.00" },
+    { ...requiredBody, currency: "ngn" },
+    { ...requiredBody, shopId: SHOP_B },
+  ]) {
+    await assert.rejects(
+      () => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body }),
+      { code: "VALIDATION_FAILED" },
+    );
+  }
   assert.equal(database.listings.size, 0);
+  const unicodeDescription = "🍎".repeat(5000);
+  const unicodeListing = await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "unicode-apples", title: "Unicode apples", description: unicodeDescription, unitPrice: "1", currency: "NGN" } });
+  assert.equal(unicodeListing.description, unicodeDescription);
+  const maxPriceListing = await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "maximum-price", title: "Maximum Price", description: "", unitPrice: "9999999999.99", currency: "NGN" } });
+  assert.equal(maxPriceListing.unitPrice, "9999999999.99");
+  await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "above-maximum-price", title: "Above Maximum", description: "", unitPrice: "10000000000.00", currency: "NGN" } }), { code: "VALIDATION_FAILED" });
+  await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "too-long-description", title: "Too long", description: `${unicodeDescription}🍎`, unitPrice: "1", currency: "NGN" } }), { code: "VALIDATION_FAILED" });
+  assert.equal(database.listings.size, 2);
   const body = { slug: "bananas", title: "Bananas", description: "Ripe", unitPrice: "10", currency: "NGN" };
-  await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body });
+  const listing = await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body });
+  await assert.rejects(
+    () => catalogue.updateListing({
+      actor,
+      params: { shopId: SHOP_A, listingId: listing.id },
+      body: { status: "removed" },
+    }),
+    { code: "VALIDATION_FAILED" },
+  );
+  assert.equal(database.listings.get(listing.id).status, "draft");
   await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body }), { code: "LISTING_SLUG_UNAVAILABLE" });
+});
+
+test("catalogue translates known database constraint and concurrency failures", async () => {
+  const actor = { userId: SELLER_A, roles: ["seller"] };
+  const body = { slug: "valid-slug", title: "Valid title", description: "", unitPrice: "1", currency: "NGN" };
+  const failures = [
+    {
+      code: "23514",
+      constraint: "listings_title_length",
+      status: 422,
+      responseCode: "VALIDATION_FAILED",
+      fieldCode: "INVALID_TITLE",
+      fieldPointer: "/title",
+    },
+    {
+      code: "22003",
+      table: "listings",
+      column: "unit_price",
+      status: 422,
+      responseCode: "VALIDATION_FAILED",
+      fieldCode: "INVALID_UNIT_PRICE",
+      fieldPointer: "/unitPrice",
+    },
+    {
+      code: "22001",
+      table: "listings",
+      column: "description",
+      status: 422,
+      responseCode: "VALIDATION_FAILED",
+      fieldCode: "INVALID_DESCRIPTION",
+      fieldPointer: "/description",
+    },
+    {
+      code: "23503",
+      constraint: "listings_shop_fk",
+      status: 404,
+      responseCode: "NOT_FOUND",
+    },
+    {
+      code: "40P01",
+      constraint: undefined,
+      status: 409,
+      responseCode: "RESOURCE_CONFLICT",
+    },
+  ];
+
+  for (const failure of failures) {
+    const databaseError = new Error("private SQL and constraint details");
+    databaseError.code = failure.code;
+    if (failure.constraint) databaseError.constraint = failure.constraint;
+    if (failure.table) databaseError.table = failure.table;
+    if (failure.column) databaseError.column = failure.column;
+    const catalogue = createCatalogueService({
+      database: { async query() { throw databaseError; } },
+    });
+    await assert.rejects(
+      () => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body }),
+      (error) => {
+        assert.equal(error.status, failure.status);
+        assert.equal(error.code, failure.responseCode);
+        assert.equal(error.databaseErrorCode, failure.code);
+        assert.equal(error.message.includes("private SQL"), false);
+        assert.equal(error.constraint, undefined);
+        if (failure.fieldCode) {
+          assert.equal(error.errors[0].code, failure.fieldCode);
+          assert.equal(error.errors[0].pointer, failure.fieldPointer);
+        }
+        return true;
+      },
+    );
+  }
 });
 
 test("catalogue HTTP boundary authenticates, validates, and hides foreign seller listings", async () => {
@@ -151,26 +393,126 @@ test("catalogue HTTP boundary authenticates, validates, and hides foreign seller
   const headers = (actor, contentType = "application/json") => ({ authorization: `Bearer ${createToken(actor)}`, "content-type": contentType });
   try {
     assert.equal((await fetch(listingsUrl)).status, 401);
+    const ownedEmptyShop = await fetch(listingsUrl, { headers: headers(SELLER_A) });
+    assert.equal(ownedEmptyShop.status, 200);
+    assert.deepEqual((await ownedEmptyShop.json()).data, []);
+    const foreignShopPage = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_B}/listings`, { headers: headers(SELLER_A) });
+    const missingShopPage = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_MISSING}/listings`, { headers: headers(SELLER_A) });
+    assert.equal(foreignShopPage.status, 404);
+    assert.equal(missingShopPage.status, 404);
+    const foreignProblem = await foreignShopPage.json();
+    assert.equal(foreignProblem.code, "NOT_FOUND");
+    assert.deepEqual(await missingShopPage.json(), foreignProblem);
     assert.equal((await fetch(listingsUrl, { method: "POST", headers: headers("10000000-0000-4000-8000-000000000001"), body: JSON.stringify({}) })).status, 403);
     const malformed = await fetch(listingsUrl, { method: "POST", headers: headers(SELLER_A), body: "{" });
     assert.equal(malformed.status, 400);
     assert.equal((await malformed.json()).code, "INVALID_REQUEST");
-    const created = await fetch(listingsUrl, {
+    const wrongShop = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_B}/listings`, {
+      method: "POST",
+      headers: headers(SELLER_A),
+      body: JSON.stringify({ slug: "wrong-shop", title: "Wrong Shop", description: "", unitPrice: "1", currency: "NGN" }),
+    });
+    assert.equal(wrongShop.status, 404);
+    const forgedShop = await fetch(listingsUrl, {
+      method: "POST",
+      headers: headers(SELLER_A),
+      body: JSON.stringify({ slug: "forged-shop", title: "Forged Shop", description: "", unitPrice: "1", currency: "NGN", shopId: SHOP_B }),
+    });
+    assert.equal(forgedShop.status, 422);
+    for (const body of [
+      { slug: "missing-title", description: "", unitPrice: "1", currency: "NGN" },
+      { slug: "bad slug", title: "Invalid", description: "", unitPrice: "1", currency: "NGN" },
+      { slug: "unsupported-status", title: "Invalid", description: "", unitPrice: "1", currency: "NGN", status: "published" },
+      { slug: "high-price", title: "Invalid", description: "", unitPrice: "10000000000.00", currency: "NGN" },
+    ]) {
+      const invalid = await fetch(listingsUrl, {
+        method: "POST",
+        headers: headers(SELLER_A),
+        body: JSON.stringify(body),
+      });
+      assert.equal(invalid.status, 422);
+      assert.equal((await invalid.json()).code, "VALIDATION_FAILED");
+    }
+    assert.equal(database.listings.size, 0);
+    const created = await fetch(`${listingsUrl}?shopId=${SHOP_B}`, {
       method: "POST", headers: headers(SELLER_A),
       body: JSON.stringify({ slug: "http-apples", title: "HTTP Apples", description: "Fresh", unitPrice: "12.50", currency: "NGN" }),
     });
     assert.equal(created.status, 201);
     const listing = await created.json();
+    assert.equal(listing.shopId, SHOP_A);
+    const foreignListingResponse = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_B}/listings`, {
+      method: "POST",
+      headers: headers(SELLER_B),
+      body: JSON.stringify({ slug: "foreign-apples", title: "Foreign Apples", description: "", unitPrice: "2", currency: "NGN" }),
+    });
+    assert.equal(foreignListingResponse.status, 201);
+    const foreignListing = await foreignListingResponse.json();
+    const foreignShopWithListings = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_B}/listings`, { headers: headers(SELLER_A) });
+    assert.equal(foreignShopWithListings.status, 404);
+    assert.deepEqual(await foreignShopWithListings.json(), foreignProblem);
+    const foreignShopQuery = await fetch(`${listingsUrl}?shopId=${SHOP_B}`, { headers: headers(SELLER_A) });
+    assert.equal(foreignShopQuery.status, 400);
+    assert.equal((await foreignShopQuery.json()).code, "INVALID_REQUEST");
+    const duplicatePageSize = await fetch(`${listingsUrl}?pageSize=1&pageSize=2`, { headers: headers(SELLER_A) });
+    assert.equal(duplicatePageSize.status, 400);
+    assert.equal((await duplicatePageSize.json()).code, "INVALID_REQUEST");
+    assert.equal(database.listings.get(foreignListing.id).shopId, SHOP_B);
     assert.equal((await fetch(`${listingsUrl}/${listing.id}`, { headers: headers(SELLER_A) })).status, 200);
+    const updated = await fetch(`${listingsUrl}/${listing.id}`, {
+      method: "PATCH",
+      headers: headers(SELLER_A, "application/merge-patch+json"),
+      body: JSON.stringify({ title: "Updated HTTP Apples" }),
+    });
+    assert.equal(updated.status, 200);
+    assert.equal((await updated.json()).title, "Updated HTTP Apples");
+    const invalidUpdate = await fetch(`${listingsUrl}/${listing.id}`, {
+      method: "PATCH",
+      headers: headers(SELLER_A, "application/merge-patch+json"),
+      body: JSON.stringify({ status: "removed" }),
+    });
+    assert.equal(invalidUpdate.status, 422);
+    assert.equal((await invalidUpdate.json()).code, "VALIDATION_FAILED");
+    assert.equal(database.listings.get(listing.id).title, "Updated HTTP Apples");
+    assert.equal(database.listings.get(listing.id).status, "draft");
     for (const request of [
       () => fetch(`${listingsUrl}/${listing.id}`, { headers: headers(SELLER_B) }),
       () => fetch(`${listingsUrl}/${listing.id}`, { method: "PATCH", headers: headers(SELLER_B, "application/merge-patch+json"), body: JSON.stringify({ title: "Hijacked" }) }),
+      () => fetch(`${listingsUrl}/${listing.id}`, { method: "DELETE", headers: headers(SELLER_B) }),
     ]) {
       const response = await request();
       assert.equal(response.status, 404);
       assert.equal((await response.json()).code, "NOT_FOUND");
     }
-    assert.equal(database.listings.get(listing.id).title, "HTTP Apples");
+    assert.equal(database.listings.get(listing.id).title, "Updated HTTP Apples");
+    const archived = await fetch(`${listingsUrl}/${listing.id}`, {
+      method: "DELETE",
+      headers: headers(SELLER_A),
+    });
+    assert.equal(archived.status, 204);
+    assert.equal(await archived.text(), "");
+    assert.equal(database.listings.get(listing.id).status, "removed");
+    assert.deepEqual(
+      (await (await fetch(listingsUrl, { headers: headers(SELLER_A) })).json()).data,
+      [],
+    );
+    const removedListings = await fetch(`${listingsUrl}?status=removed`, {
+      headers: headers(SELLER_A),
+    });
+    assert.deepEqual(
+      (await removedListings.json()).data.map(({ id }) => id),
+      [listing.id],
+    );
+    const repeatedArchive = await fetch(`${listingsUrl}/${listing.id}`, {
+      method: "DELETE",
+      headers: headers(SELLER_A),
+    });
+    assert.equal(repeatedArchive.status, 204);
+    const invalidStatus = await fetch(`${listingsUrl}?status=invalid`, {
+      headers: headers(SELLER_A),
+    });
+    assert.equal(invalidStatus.status, 400);
+    assert.equal((await invalidStatus.json()).code, "INVALID_REQUEST");
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }

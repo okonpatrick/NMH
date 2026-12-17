@@ -1,3 +1,17 @@
+function queryFromUrl(url) {
+  const query = Object.create(null);
+  for (const [key, value] of url.searchParams) {
+    if (!Object.hasOwn(query, key)) {
+      query[key] = value;
+    } else if (Array.isArray(query[key])) {
+      query[key].push(value);
+    } else {
+      query[key] = [query[key], value];
+    }
+  }
+  return query;
+}
+
 function route(
   method,
   pattern,
@@ -31,7 +45,7 @@ function route(
       const params = Object.fromEntries(
         pathParamNames.map((name, index) => [name, match?.[index + 1]]),
       );
-      return service[operation]({ ...context, params, query: Object.fromEntries(url.searchParams) });
+      return service[operation]({ ...context, params, query: queryFromUrl(url) });
     },
   };
 }
@@ -137,6 +151,17 @@ export function registerRoutes(modules) {
         jsonContentTypes: ["application/merge-patch+json"],
         roles: ["seller"],
         pathParamNames: ["shopId", "listingId"],
+      },
+    ),
+    route(
+      "DELETE",
+      /^\/v1\/seller\/shops\/([^/]+)\/listings\/([^/]+)$/,
+      modules.catalogue,
+      "archiveListing",
+      {
+        roles: ["seller"],
+        pathParamNames: ["shopId", "listingId"],
+        successStatus: 204,
       },
     ),
     route(

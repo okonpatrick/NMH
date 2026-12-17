@@ -43,7 +43,8 @@ async function assertConstraintViolation(client, constraint, operation) {
   await client.query("ROLLBACK TO SAVEPOINT constraint_probe");
   await client.query("RELEASE SAVEPOINT constraint_probe");
   assert.ok(failure, `Expected ${constraint} to reject the write.`);
-  assert.equal(failure.constraint, constraint);
+  const expectedConstraints = Array.isArray(constraint) ? constraint : [constraint];
+  assert.ok(expectedConstraints.includes(failure.constraint), `Expected ${expectedConstraints.join(" or ")}, got ${failure.constraint}.`);
 }
 
 async function assertIdentityRegistrationSignIn(client) {
@@ -125,18 +126,107 @@ async function assertIdentityRegistrationSignIn(client) {
     );
     const sellerToken = signInBody.accessToken;
     const shopsEndpoint = `http://127.0.0.1:${server.address().port}/v1/seller/shops`;
+    const shopSlug = `integration-${randomUUID()}`;
     const createShop = await fetch(shopsEndpoint, {
       method: "POST",
       headers: {
         authorization: `Bearer ${sellerToken}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ name: "Integration Shop", slug: `integration-${randomUUID()}` }),
+      body: JSON.stringify({ name: "Integration Shop", slug: shopSlug }),
     });
     assert.equal(createShop.status, 201);
     const shop = await createShop.json();
     assert.equal(shop.name, "Integration Shop");
     assert.equal(shop.status, "active");
+    const persistedOwner = await client.query(
+      `SELECT shop.owner_user_id AS "ownerUserId", membership.user_id AS "memberUserId",
+              membership.membership_type AS "membershipType"
+       FROM shops AS shop
+       JOIN shop_memberships AS membership ON membership.shop_id = shop.id
+       WHERE shop.id = $1`,
+      [shop.id],
+    );
+    assert.deepEqual(persistedOwner.rows, [{
+      ownerUserId: registrationBody.user.id,
+      memberUserId: registrationBody.user.id,
+      membershipType: "owner",
+    }]);
+
+    const duplicateCreate = await fetch(shopsEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Duplicate Integration Shop", slug: shopSlug }),
+    });
+    assert.equal(duplicateCreate.status, 409);
+    assert.equal(
+      duplicateCreate.headers.get("content-type"),
+      "application/problem+json; charset=utf-8",
+    );
+    assert.deepEqual(await duplicateCreate.json(), {
+      type: "about:blank",
+      title: "Shop slug unavailable",
+      status: 409,
+      code: "SHOP_SLUG_UNAVAILABLE",
+    });
+    const retainedDuplicateSlug = await client.query(
+      "SELECT count(*)::int AS count FROM shops WHERE slug = $1",
+      [shopSlug],
+    );
+    assert.equal(retainedDuplicateSlug.rows[0].count, 1);
+
+    const secondShopSlug = `integration-second-${randomUUID()}`;
+    const createSecondShop = await fetch(shopsEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Second Integration Shop", slug: secondShopSlug }),
+    });
+    assert.equal(createSecondShop.status, 201);
+    const secondShop = await createSecondShop.json();
+    const duplicateUpdate = await fetch(`${shopsEndpoint}/${secondShop.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ slug: shopSlug }),
+    });
+    assert.equal(duplicateUpdate.status, 409);
+    assert.equal(
+      duplicateUpdate.headers.get("content-type"),
+      "application/problem+json; charset=utf-8",
+    );
+    assert.deepEqual(await duplicateUpdate.json(), {
+      type: "about:blank",
+      title: "Shop slug unavailable",
+      status: 409,
+      code: "SHOP_SLUG_UNAVAILABLE",
+    });
+    const unchangedSecondShop = await client.query(
+      "SELECT slug FROM shops WHERE id = $1",
+      [secondShop.id],
+    );
+    assert.equal(unchangedSecondShop.rows[0].slug, secondShopSlug);
+    const conflictEvents = events.filter((event) => event.event === "shops.conflict");
+    assert.equal(conflictEvents.length, 2);
+    for (const event of conflictEvents) {
+      assert.deepEqual(event, {
+        event: "shops.conflict",
+        request_id: event.request_id,
+        outcome: "conflict",
+        failure_category: "slug_conflict",
+        resource_type: "shop",
+        error_code: "SHOP_SLUG_UNAVAILABLE",
+      });
+      assert.equal(JSON.stringify(event).includes(shopSlug), false);
+      assert.equal(JSON.stringify(event).includes(registrationBody.user.id), false);
+    }
 
     const readShop = await fetch(`${shopsEndpoint}/${shop.id}`, {
       headers: { authorization: `Bearer ${sellerToken}` },
@@ -452,7 +542,7 @@ async function assertCatalogueOwnershipHttp(client) {
     const sellerList = await fetch(`${listingsUrl}?pageSize=1`, { headers: headersFor(sellerA) });
     assert.equal(sellerList.status, 200);
     const firstPage = await sellerList.json();
-    assert.deepEqual(firstPage.data.map((listing) => listing.id), [thirdListing.id]);
+    assert.deepEqual(firstPage.data.map((listing) => listing.id), [firstListing.id]);
     assert.equal(firstPage.page.pageSize, 1);
     assert.ok(firstPage.page.nextCursor);
     const secondPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(firstPage.page.nextCursor)}`, { headers: headersFor(sellerA) });
@@ -461,18 +551,17 @@ async function assertCatalogueOwnershipHttp(client) {
     assert.deepEqual(secondPageBody.data.map((listing) => listing.id), [secondListing.id]);
     const thirdPage = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(secondPageBody.page.nextCursor)}`, { headers: headersFor(sellerA) });
     assert.equal(thirdPage.status, 200);
-    assert.deepEqual((await thirdPage.json()).data.map((listing) => listing.id), [firstListing.id]);
+    assert.deepEqual((await thirdPage.json()).data.map((listing) => listing.id), [thirdListing.id]);
     for (const createdAt of ["2026-02-30T00:00:00.000000Z", "0000-01-01T00:00:00.000000Z"]) {
       const invalidCursorToken = Buffer.from(JSON.stringify({ createdAt, id: thirdListing.id })).toString("base64url");
       const invalidCursor = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(invalidCursorToken)}`, { headers: headersFor(sellerA) });
-      assert.equal(invalidCursor.status, 422);
+      assert.equal(invalidCursor.status, 400);
       assert.equal(invalidCursor.headers.get("content-type"), "application/problem+json; charset=utf-8");
       const cursorProblem = await invalidCursor.json();
       assert.equal(cursorProblem.type, "about:blank");
-      assert.equal(cursorProblem.title, "Validation failed");
-      assert.equal(cursorProblem.status, 422);
-      assert.equal(cursorProblem.code, "VALIDATION_FAILED");
-      assert.deepEqual(cursorProblem.errors, [{ code: "INVALID_PAGE_CONTROL", message: "Cursor is invalid.", pointer: "/query/cursor" }]);
+      assert.equal(cursorProblem.title, "Invalid request");
+      assert.equal(cursorProblem.status, 400);
+      assert.equal(cursorProblem.code, "INVALID_REQUEST");
     }
     const detailUrl = `${listingsUrl}/${firstListing.id}`;
     assert.equal((await (await fetch(detailUrl, { headers: headersFor(sellerA) })).json()).id, firstListing.id);
@@ -483,6 +572,7 @@ async function assertCatalogueOwnershipHttp(client) {
       () => fetch(`${baseUrl}/v1/seller/shops/${shopB}/listings`, { method: "POST", headers: headersFor(sellerA), body: JSON.stringify({ ...firstInput, slug: "stolen-listing" }) }),
       () => fetch(detailUrl, { headers: headersFor(sellerB) }),
       () => fetch(detailUrl, { method: "PATCH", headers: headersFor(sellerB, "application/merge-patch+json"), body: JSON.stringify({ title: "Hijacked" }) }),
+      () => fetch(detailUrl, { method: "DELETE", headers: headersFor(sellerB) }),
     ]) {
       const response = await request();
       assert.equal(response.status, 404);
@@ -501,6 +591,35 @@ async function assertCatalogueOwnershipHttp(client) {
     const duplicate = await create(firstInput);
     assert.equal(duplicate.status, 409);
     assert.deepEqual(await duplicate.json(), { type: "about:blank", title: "Listing slug unavailable", status: 409, code: "LISTING_SLUG_UNAVAILABLE" });
+    const archive = await fetch(`${listingsUrl}/${thirdListing.id}`, {
+      method: "DELETE",
+      headers: headersFor(sellerA),
+    });
+    assert.equal(archive.status, 204);
+    assert.equal(await archive.text(), "");
+    assert.equal(
+      (await client.query("SELECT status FROM listings WHERE id = $1", [thirdListing.id])).rows[0].status,
+      "removed",
+    );
+    const activeSellerListings = await fetch(`${listingsUrl}?pageSize=100`, {
+      headers: headersFor(sellerA),
+    });
+    assert.deepEqual(
+      (await activeSellerListings.json()).data.map(({ id }) => id),
+      [firstListing.id, secondListing.id],
+    );
+    const removedSellerListings = await fetch(`${listingsUrl}?status=removed`, {
+      headers: headersFor(sellerA),
+    });
+    assert.deepEqual(
+      (await removedSellerListings.json()).data.map(({ id }) => id),
+      [thirdListing.id],
+    );
+    const repeatedArchive = await fetch(`${listingsUrl}/${thirdListing.id}`, {
+      method: "DELETE",
+      headers: headersFor(sellerA),
+    });
+    assert.equal(repeatedArchive.status, 204);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }
@@ -533,7 +652,64 @@ test(
           ["003", "applied"],
           ["004", "applied"],
           ["005", "applied"],
+          ["006", "applied"],
         ],
+      );
+      const { rows: shopListingColumns } = await client.query(
+        `SELECT table_name, column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name IN ('shops', 'listings')`,
+      );
+      const column = (table, name) =>
+        shopListingColumns.find((row) => row.table_name === table && row.column_name === name);
+      assert.equal(column("shops", "id").data_type, "uuid");
+      assert.equal(column("shops", "owner_user_id").is_nullable, "NO");
+      assert.equal(column("shops", "created_at").is_nullable, "NO");
+      assert.match(column("shops", "created_at").column_default, /now\(\)/);
+      assert.equal(column("listings", "id").data_type, "uuid");
+      assert.equal(column("listings", "shop_id").is_nullable, "NO");
+      assert.equal(column("listings", "created_at").is_nullable, "NO");
+      assert.equal(column("listings", "updated_at").is_nullable, "NO");
+      assert.match(column("listings", "created_at").column_default, /now\(\)/);
+      assert.match(column("listings", "updated_at").column_default, /now\(\)/);
+      const { rows: shopListingConstraints } = await client.query(
+        `SELECT constraint_row.conname, constraint_row.contype, constraint_row.confdeltype,
+                pg_get_constraintdef(constraint_row.oid) AS definition
+         FROM pg_constraint AS constraint_row
+         JOIN pg_class AS relation ON relation.oid = constraint_row.conrelid
+         JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+         WHERE namespace.nspname = current_schema()
+           AND relation.relname IN ('shops', 'listings')`,
+      );
+      const constraint = (name) => shopListingConstraints.find((row) => row.conname === name);
+      assert.equal(constraint("shops_pkey").contype, "p");
+      assert.equal(constraint("shops_owner_fk").contype, "f");
+      assert.equal(constraint("shops_owner_fk").confdeltype, "r");
+      assert.equal(constraint("shops_slug_uq").contype, "u");
+      assert.match(constraint("shops_slug_uq").definition, /UNIQUE \(slug\)/);
+      assert.match(constraint("shops_name_length").definition, /char_length\(name\) <= 120/);
+      assert.match(constraint("shops_slug_valid").definition, /char_length\(slug\).*>= 2/);
+      assert.match(constraint("shops_slug_valid").definition, /char_length\(slug\).*<= 80/);
+      assert.match(constraint("shops_slug_valid").definition, /\[a-z0-9\]/);
+      assert.equal(constraint("listings_pkey").contype, "p");
+      assert.equal(constraint("listings_shop_fk").contype, "f");
+      assert.equal(constraint("listings_shop_fk").confdeltype, "r");
+      assert.match(constraint("listings_unit_price_nonnegative").definition, /unit_price\s*>=\s*\(?0/);
+      assert.match(constraint("listings_status_valid").definition, /draft.*published.*paused.*removed/);
+      const { rows: listingIndexes } = await client.query(
+        `SELECT indexname, indexdef
+         FROM pg_indexes
+         WHERE schemaname = current_schema()
+           AND indexname IN ('shops_owner_status_idx', 'listings_shop_management_idx')`,
+      );
+      assert.deepEqual(
+        listingIndexes.map(({ indexname }) => indexname).sort(),
+        ["listings_shop_management_idx", "shops_owner_status_idx"],
+      );
+      assert.match(
+        listingIndexes.find(({ indexname }) => indexname === "listings_shop_management_idx").indexdef,
+        /\(shop_id, status, created_at DESC\)/,
       );
 
       await client.query("BEGIN");
@@ -592,7 +768,7 @@ test(
       assert.equal(sellerCount.rows[0].count, 2);
       const sampleStatuses = await client.query(`
         SELECT
-          (SELECT array_agg(DISTINCT status ORDER BY status) FROM orders) AS orders,
+          (SELECT array_agg(DISTINCT status::text ORDER BY status::text) FROM orders) AS orders,
           (SELECT array_agg(DISTINCT outcome_state ORDER BY outcome_state)
              FROM order_idempotency) AS idempotency,
           (SELECT array_agg(DISTINCT status ORDER BY status)
@@ -706,8 +882,9 @@ test(
       );
       await assertConstraintViolation(client, "shop_memberships_one_owner_uq", () =>
         client.query(
-          `INSERT INTO shop_memberships (shop_id, user_id, membership_type)
-           VALUES ($1, $2, 'owner')`,
+          `UPDATE shop_memberships
+           SET membership_type = 'owner'
+           WHERE shop_id = $1 AND user_id = $2`,
           [shopA, userB],
         ),
       );
@@ -741,6 +918,31 @@ test(
         [listingA, shopA, listingB, shopB],
       );
 
+      await assertConstraintViolation(client, "shops_name_length", () =>
+        client.query("UPDATE shops SET name = repeat('x', 121) WHERE id = $1", [shopA]),
+      );
+      await assertConstraintViolation(client, "shops_slug_valid", () =>
+        client.query("UPDATE shops SET slug = 'Invalid Shop Slug' WHERE id = $1", [shopA]),
+      );
+      await assertConstraintViolation(client, "listings_slug_valid", () =>
+        client.query("UPDATE listings SET slug = 'Invalid Listing Slug' WHERE id = $1", [listingA]),
+      );
+      await assertConstraintViolation(client, "listings_title_length", () =>
+        client.query("UPDATE listings SET title = repeat('x', 141) WHERE id = $1", [listingA]),
+      );
+      await client.query(
+        "UPDATE listings SET description = repeat('🍎', 5000) WHERE id = $1",
+        [listingA],
+      );
+      await assertConstraintViolation(client, "listings_description_length", () =>
+        client.query("UPDATE listings SET description = repeat('🍎', 5001) WHERE id = $1", [listingA]),
+      );
+      await assertConstraintViolation(client, "listings_status_valid", () =>
+        client.query("UPDATE listings SET status = 'available' WHERE id = $1", [listingA]),
+      );
+      await assertConstraintViolation(client, "listings_unit_price_nonnegative", () =>
+        client.query("UPDATE listings SET unit_price = -1 WHERE id = $1", [listingA]),
+      );
       await assertConstraintViolation(client, "listings_shop_fk", () =>
         client.query(
           `INSERT INTO listings
@@ -748,6 +950,12 @@ test(
            VALUES ($1, $2, 'missing-shop', 'Missing Shop', 1.00, 'USD')`,
           [randomUUID(), randomUUID()],
         ),
+      );
+      await assertConstraintViolation(client, "listings_shop_fk", () =>
+        client.query("UPDATE listings SET shop_id = $2 WHERE id = $1", [listingA, randomUUID()]),
+      );
+      await assertConstraintViolation(client, ["listings_shop_fk", "shop_memberships_shop_fk", "orders_shop_fk"], () =>
+        client.query("DELETE FROM shops WHERE id = $1", [shopA]),
       );
       await assertConstraintViolation(client, "inventory_on_hand_nonnegative", () =>
         client.query(

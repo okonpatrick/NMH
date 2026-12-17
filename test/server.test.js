@@ -442,9 +442,13 @@ test("unexpected errors return a safe response and log only correlation data", a
   const body = await response.text();
 
   assert.equal(response.status, 500);
+  assert.equal(response.headers.get("content-type"), "application/problem+json; charset=utf-8");
   assert.equal(body.includes("database password"), false);
   assert.deepEqual(JSON.parse(body), {
-    error: { code: "INTERNAL_ERROR", message: "An unexpected error occurred." },
+    type: "about:blank",
+    title: "Internal error",
+    status: 500,
+    code: "INTERNAL_ERROR",
   });
   assert.deepEqual(
     events.find((event) => event.event === "http.unhandled_error"),
@@ -515,6 +519,28 @@ test("default logger emits structured fields and filters unapproved data", () =>
       authorization: "Bearer do-not-log",
       request_body: "private details",
     });
+    createLogger("error").warn({
+      event: "shops.conflict",
+      request_id: "550e8400-e29b-41d4-a716-446655440000",
+      outcome: "conflict",
+      failure_category: "slug_conflict",
+      resource_type: "shop",
+      error_code: "SHOP_SLUG_UNAVAILABLE",
+      slug: "private-shop-name",
+    });
+    createLogger("error").warn({
+      event: "persistence.failure_translated",
+      request_id: "550e8400-e29b-41d4-a716-446655440000",
+      operation: "createListing",
+      outcome: "rejected",
+      failure_category: "constrained_value",
+      resource_type: "listing",
+      error_code: "VALIDATION_FAILED",
+      database_error_code: "23514",
+      constraint: "private_constraint_name",
+      sql: "private SQL statement",
+      request_body: "private request values",
+    });
   } finally {
     console.log = originalLog;
   }
@@ -528,6 +554,36 @@ test("default logger emits structured fields and filters unapproved data", () =>
       request_id: "550e8400-e29b-41d4-a716-446655440000",
       order_reference: "NMH-DEMO-1001",
     },
+    {
+      timestamp: records[1].timestamp,
+      level: "warn",
+      service: "neighbourhood-market-hub",
+      event: "shops.conflict",
+      request_id: "550e8400-e29b-41d4-a716-446655440000",
+      outcome: "conflict",
+      failure_category: "slug_conflict",
+      resource_type: "shop",
+      error_code: "SHOP_SLUG_UNAVAILABLE",
+    },
+    {
+      timestamp: records[2].timestamp,
+      level: "warn",
+      service: "neighbourhood-market-hub",
+      event: "persistence.failure_translated",
+      request_id: "550e8400-e29b-41d4-a716-446655440000",
+      operation: "createListing",
+      outcome: "rejected",
+      failure_category: "constrained_value",
+      resource_type: "listing",
+      error_code: "VALIDATION_FAILED",
+      database_error_code: "23514",
+    },
   ]);
   assert.equal(Number.isNaN(Date.parse(records[0].timestamp)), false);
+  assert.equal(Number.isNaN(Date.parse(records[1].timestamp)), false);
+  assert.equal(Number.isNaN(Date.parse(records[2].timestamp)), false);
+  assert.equal(JSON.stringify(records).includes("private-shop-name"), false);
+  assert.equal(JSON.stringify(records).includes("private_constraint_name"), false);
+  assert.equal(JSON.stringify(records).includes("private SQL statement"), false);
+  assert.equal(JSON.stringify(records).includes("private request values"), false);
 });

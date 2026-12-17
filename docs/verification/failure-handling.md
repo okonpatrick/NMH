@@ -1,6 +1,6 @@
 # Failure handling and verification plan
 
-This plan turns the marketplace design in [ADR 0003](../adr/0003-order-inventory-transaction.md), the [relational model](../data-model.md), the [HTTP contract](../api/openapi.yaml), and the [authorization matrix](../security/authorization-validation.md) into implementable failure behavior and tests. The project is currently design-first: add these checks as domain, PostgreSQL integration, API contract, and operational tests when those layers are implemented. Use isolated test data and never copy production credentials or personal data into test fixtures.
+This plan turns the marketplace design in [ADR 0003](../adr/0003-order-inventory-transaction.md), the [relational model](../data-model.md), the [HTTP contract](../api/openapi.yaml), and the [authorization matrix](../security/authorization-validation.md) into implementable failure behavior and tests. Seller shops and catalogue management are implemented with unit/service, HTTP, and PostgreSQL integration tests; order, inventory, and notification scenarios below remain design guidance until those workflows are implemented. See the [Month 2 Sprint 2 catalogue verification notes](./sprint-month-02-2-catalogue-ownership.md) for the current evidence and remaining scope. Use isolated test data and never copy production credentials or personal data into test fixtures.
 
 ## Failure behavior matrix
 
@@ -70,4 +70,4 @@ Start with these bounded-cardinality metrics: `orders_submitted_total{outcome}`,
 
 ## Local verification
 
-The repository now has a Node test runner and a PostgreSQL migration baseline. `npm test` runs unit and HTTP tests; setting `TEST_DATABASE_URL` to an isolated database enables real PostgreSQL migration and constraint checks. As business modules are implemented, CI should keep unit, database integration, API contract, and OpenAPI validation checks separate so failures identify the layer that regressed.
+The repository has a Node test runner and a PostgreSQL migration baseline. `node --test --test-concurrency=1` runs unit and HTTP tests; setting `TEST_DATABASE_URL` to a dedicated database whose name contains `test` enables real PostgreSQL migration, constraint, transaction, and authenticated API checks. `python -m openapi_spec_validator docs/api/openapi.yaml` validates the HTTP contract. Keep unit, database integration, API contract, and OpenAPI validation checks separate in CI so failures identify the layer that regressed.

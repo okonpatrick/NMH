@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { throwTranslatedPersistenceError } from "../../database/persistence-errors.js";
 import { notImplemented } from "../not-implemented.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PRICE_PATTERN = /^(0|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$/;
 const FIELDS = ["slug", "title", "description", "unitPrice", "currency"];
+const LISTING_STATUSES = new Set(["draft", "published", "paused", "removed"]);
 const LISTING_COLUMNS = `l.id, l.shop_id AS "shopId", l.slug, l.title, l.description,
   l.unit_price::text AS "unitPrice", l.currency, l.status,
   l.created_at AS "createdAt", l.updated_at AS "updatedAt"`;
@@ -56,7 +58,7 @@ function validateListing(body, { creating }) {
   }
   if (Object.hasOwn(body, "description")) {
     const { description } = body;
-    if (typeof description !== "string" || description.length > 5000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(description)) errors.push({ code: "INVALID_DESCRIPTION", message: "Description must be at most 5000 printable characters.", pointer: "/description" });
+    if (typeof description !== "string" || [...description].length > 5000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(description)) errors.push({ code: "INVALID_DESCRIPTION", message: "Description must be at most 5000 printable characters.", pointer: "/description" });
     else values.description = description;
   }
   if (Object.hasOwn(body, "unitPrice")) {
@@ -71,21 +73,17 @@ function validateListing(body, { creating }) {
   return values;
 }
 
-function mapConflict(error) {
-  if (error?.code === "23505" && error.constraint === "listings_shop_slug_uq") throw new CatalogueError({ status: 409, code: "LISTING_SLUG_UNAVAILABLE", title: "Listing slug unavailable" });
-  if (error?.code === "23503") throw inaccessibleListing();
-  throw error;
-}
-
 function requireSeller(actor) {
   if (!actor?.roles?.includes("seller")) throw new CatalogueError({ status: 403, code: "FORBIDDEN", title: "Forbidden" });
 }
 
 function validId(id) { return typeof id === "string" && UUID_PATTERN.test(id); }
 
-function invalidPageControl(pointer, message) {
-  throw validationError([{ code: "INVALID_PAGE_CONTROL", message, pointer }]);
+function invalidPageControl() {
+  throw new CatalogueError({ status: 400, code: "INVALID_REQUEST", title: "Invalid request" });
 }
+
+const SELLER_LIST_QUERY_FIELDS = new Set(["pageSize", "cursor", "status"]);
 
 const CURSOR_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/;
 
@@ -105,30 +103,59 @@ function isCursorTimestamp(value) {
   return day >= 1 && day <= daysInMonth[month - 1];
 }
 
-function parsePageControls(query = {}) {
+function parsePageControls(query = {}, shopId) {
+  if (
+    query === null ||
+    typeof query !== "object" ||
+    Array.isArray(query) ||
+    Object.keys(query).some((field) => !SELLER_LIST_QUERY_FIELDS.has(field))
+  ) {
+    invalidPageControl();
+  }
   const pageSizeValue = query.pageSize ?? "20";
-  if (!/^[1-9][0-9]*$/.test(pageSizeValue)) {
-    invalidPageControl("/query/pageSize", "Page size must be an integer from 1 to 100.");
+  if (typeof pageSizeValue !== "string" || !/^[1-9][0-9]*$/.test(pageSizeValue)) {
+    invalidPageControl();
   }
   const pageSize = Number(pageSizeValue);
   if (pageSize < 1 || pageSize > 100) {
-    invalidPageControl("/query/pageSize", "Page size must be an integer from 1 to 100.");
+    invalidPageControl();
   }
-  if (query.cursor === undefined) return { pageSize, cursor: null };
+  const status = query.status ?? null;
+  if (status !== null && (typeof status !== "string" || !LISTING_STATUSES.has(status))) {
+    invalidPageControl();
+  }
+  if (query.cursor === undefined) return { pageSize, cursor: null, status };
   if (typeof query.cursor !== "string" || query.cursor.length < 1 || query.cursor.length > 512) {
-    invalidPageControl("/query/cursor", "Cursor is invalid.");
+    invalidPageControl();
   }
+  if (!/^[A-Za-z0-9_-]+$/.test(query.cursor)) invalidPageControl();
   try {
-    const cursor = JSON.parse(Buffer.from(query.cursor, "base64url").toString("utf8"));
-    if (!validId(cursor?.id) || !isCursorTimestamp(cursor?.createdAt)) throw new Error("invalid cursor");
-    return { pageSize, cursor };
+    const encodedCursor = Buffer.from(query.cursor, "base64url");
+    if (encodedCursor.toString("base64url") !== query.cursor) throw new Error("invalid cursor encoding");
+    const cursor = JSON.parse(encodedCursor.toString("utf8"));
+    if (
+      !validId(cursor?.id) ||
+      !isCursorTimestamp(cursor?.createdAt) ||
+      cursor?.shopId !== shopId ||
+      cursor?.status !== status ||
+      cursor?.pageSize !== pageSize
+    ) {
+      throw new Error("invalid cursor");
+    }
+    return { pageSize, cursor, status };
   } catch {
-    invalidPageControl("/query/cursor", "Cursor is invalid.");
+    invalidPageControl();
   }
 }
 
-function encodeCursor(listing) {
-  return Buffer.from(JSON.stringify({ createdAt: listing.cursorCreatedAt, id: listing.id })).toString("base64url");
+function encodeCursor(listing, shopId, status, pageSize) {
+  return Buffer.from(JSON.stringify({
+    createdAt: listing.cursorCreatedAt,
+    id: listing.id,
+    shopId,
+    status,
+    pageSize,
+  })).toString("base64url");
 }
 
 export function createCatalogueService({ database } = {}) {
@@ -139,12 +166,34 @@ export function createCatalogueService({ database } = {}) {
       requireSeller(actor);
       const { shopId } = params;
       if (!validId(shopId)) throw inaccessibleListing();
-      const { pageSize, cursor } = parsePageControls(query);
-      const result = await database.query(`SELECT ${LISTING_COLUMNS}, ${LISTING_CURSOR_TIMESTAMP} FROM listings AS l JOIN shops AS s ON s.id = l.shop_id WHERE l.shop_id = $1 AND s.owner_user_id = $2 AND ($3::timestamptz IS NULL OR l.created_at < $3 OR (l.created_at = $3 AND l.id > $4::uuid)) ORDER BY l.created_at DESC, l.id LIMIT $5`, [shopId, actor.userId, cursor?.createdAt ?? null, cursor?.id ?? null, pageSize + 1]);
-      const hasNextPage = result.rows.length > pageSize;
-      const pageRows = hasNextPage ? result.rows.slice(0, pageSize) : result.rows;
+      const { pageSize, cursor, status } = parsePageControls(query, shopId);
+      const result = await database.query(
+        `SELECT ${LISTING_COLUMNS}, ${LISTING_CURSOR_TIMESTAMP}
+         FROM shops AS s
+         LEFT JOIN listings AS l ON l.shop_id = s.id
+           AND ($3::timestamptz IS NULL OR l.created_at > $3 OR (l.created_at = $3 AND l.id > $4::uuid))
+           AND (l.status <> 'removed' OR $5::text = 'removed')
+           AND ($5::text IS NULL OR l.status = $5)
+         WHERE s.id = $1
+           AND s.owner_user_id = $2
+         ORDER BY l.created_at, l.id
+         LIMIT $6`,
+        [shopId, actor.userId, cursor?.createdAt ?? null, cursor?.id ?? null, status, pageSize + 1],
+      );
+      if (!result.rows.length) throw inaccessibleListing();
+      const listingRows = result.rows.filter(({ id }) => id !== null);
+      const hasNextPage = listingRows.length > pageSize;
+      const pageRows = hasNextPage ? listingRows.slice(0, pageSize) : listingRows;
       const data = pageRows.map(({ cursorCreatedAt, ...listing }) => listing);
-      return { data, page: { pageSize, ...(hasNextPage ? { nextCursor: encodeCursor(pageRows.at(-1)) } : {}) } };
+      return {
+        data,
+        page: {
+          pageSize,
+          ...(hasNextPage
+            ? { nextCursor: encodeCursor(pageRows.at(-1), shopId, status, pageSize) }
+            : {}),
+        },
+      };
     },
     async getSellerListing({ actor, params }) {
       requireSeller(actor);
@@ -163,7 +212,7 @@ export function createCatalogueService({ database } = {}) {
         const result = await database.query(`INSERT INTO listings (id, shop_id, slug, title, description, unit_price, currency) SELECT $1, s.id, $2, $3, $4, $5, $6 FROM shops AS s WHERE s.id = $7 AND s.owner_user_id = $8 AND s.status = 'active' RETURNING id, shop_id AS "shopId", slug, title, description, unit_price::text AS "unitPrice", currency, status, created_at AS "createdAt", updated_at AS "updatedAt"`, [randomUUID(), values.slug, values.title, values.description, values.unitPrice, values.currency, shopId, actor.userId]);
         if (!result.rows.length) throw inaccessibleListing();
         return result.rows[0];
-      } catch (error) { mapConflict(error); }
+      } catch (error) { throwTranslatedPersistenceError(error, { resourceType: "listing" }); }
     },
     async updateListing({ actor, params, body }) {
       requireSeller(actor);
@@ -174,7 +223,25 @@ export function createCatalogueService({ database } = {}) {
         const result = await database.query(`UPDATE listings AS l SET slug = COALESCE($4, l.slug), title = COALESCE($5, l.title), description = COALESCE($6, l.description), unit_price = COALESCE($7, l.unit_price), currency = COALESCE($8, l.currency), updated_at = now() FROM shops AS s WHERE l.id = $1 AND l.shop_id = $2 AND s.id = l.shop_id AND s.owner_user_id = $3 AND s.status = 'active' RETURNING l.id, l.shop_id AS "shopId", l.slug, l.title, l.description, l.unit_price::text AS "unitPrice", l.currency, l.status, l.created_at AS "createdAt", l.updated_at AS "updatedAt"`, [listingId, shopId, actor.userId, values.slug ?? null, values.title ?? null, values.description ?? null, values.unitPrice ?? null, values.currency ?? null]);
         if (!result.rows.length) throw inaccessibleListing();
         return result.rows[0];
-      } catch (error) { mapConflict(error); }
+      } catch (error) { throwTranslatedPersistenceError(error, { resourceType: "listing" }); }
+    },
+    async archiveListing({ actor, params }) {
+      requireSeller(actor);
+      const { shopId, listingId } = params;
+      if (!validId(shopId) || !validId(listingId)) throw inaccessibleListing();
+      const result = await database.query(
+        `UPDATE listings AS l
+         SET status = 'removed',
+             updated_at = CASE WHEN l.status = 'removed' THEN l.updated_at ELSE now() END
+         FROM shops AS s
+         WHERE l.id = $1
+           AND l.shop_id = $2
+           AND s.id = l.shop_id
+           AND s.owner_user_id = $3
+         RETURNING l.id`,
+        [listingId, shopId, actor.userId],
+      );
+      if (!result.rows.length) throw inaccessibleListing();
     },
     setPublication: () => notImplemented("catalogue", "setPublication"),
   });
