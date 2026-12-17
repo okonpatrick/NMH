@@ -10,6 +10,7 @@ const SELLER_A = "10000000-0000-4000-8000-000000000002";
 const SELLER_B = "10000000-0000-4000-8000-000000000003";
 const SHOP_A = "20000000-0000-4000-8000-000000000001";
 const SHOP_B = "20000000-0000-4000-8000-000000000002";
+const SHOP_MISSING = "20000000-0000-4000-8000-000000000003";
 const TOKEN_SECRET = "catalogue-http-test-secret-with-32-bytes";
 
 function createToken(userId) {
@@ -78,13 +79,15 @@ function createDatabase() {
         const shop = shops.get(shopId);
         return { rows: listing?.shopId === shopId && shop?.ownerUserId === actorId ? [row(listing)] : [] };
       }
-      if (sql.startsWith("SELECT") && sql.includes("l.shop_id = $1")) {
+      if (sql.startsWith("SELECT") && sql.includes("FROM shops AS s LEFT JOIN listings AS l")) {
         const [shopId, actorId, , , status] = values;
+        const shop = shops.get(shopId);
+        if (shop?.ownerUserId !== actorId) return { rows: [] };
         const data = [...listings.values()].filter((listing) =>
           listing.shopId === shopId &&
           (status ? listing.status === status : listing.status !== "removed"),
         );
-        return { rows: shops.get(shopId)?.ownerUserId === actorId ? data.map(row) : [] };
+        return { rows: data.length ? data.map(row) : [{ id: null }] };
       }
       throw new Error(`Unexpected SQL: ${sql}`);
     },
@@ -306,6 +309,16 @@ test("catalogue HTTP boundary authenticates, validates, and hides foreign seller
   const headers = (actor, contentType = "application/json") => ({ authorization: `Bearer ${createToken(actor)}`, "content-type": contentType });
   try {
     assert.equal((await fetch(listingsUrl)).status, 401);
+    const ownedEmptyShop = await fetch(listingsUrl, { headers: headers(SELLER_A) });
+    assert.equal(ownedEmptyShop.status, 200);
+    assert.deepEqual((await ownedEmptyShop.json()).data, []);
+    const foreignShopPage = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_B}/listings`, { headers: headers(SELLER_A) });
+    const missingShopPage = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_MISSING}/listings`, { headers: headers(SELLER_A) });
+    assert.equal(foreignShopPage.status, 404);
+    assert.equal(missingShopPage.status, 404);
+    const foreignProblem = await foreignShopPage.json();
+    assert.equal(foreignProblem.code, "NOT_FOUND");
+    assert.deepEqual(await missingShopPage.json(), foreignProblem);
     assert.equal((await fetch(listingsUrl, { method: "POST", headers: headers("10000000-0000-4000-8000-000000000001"), body: JSON.stringify({}) })).status, 403);
     const malformed = await fetch(listingsUrl, { method: "POST", headers: headers(SELLER_A), body: "{" });
     assert.equal(malformed.status, 400);
@@ -351,9 +364,9 @@ test("catalogue HTTP boundary authenticates, validates, and hides foreign seller
     });
     assert.equal(foreignListingResponse.status, 201);
     const foreignListing = await foreignListingResponse.json();
-    const foreignShopPage = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_B}/listings`, { headers: headers(SELLER_A) });
-    assert.equal(foreignShopPage.status, 200);
-    assert.deepEqual((await foreignShopPage.json()).data, []);
+    const foreignShopWithListings = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_B}/listings`, { headers: headers(SELLER_A) });
+    assert.equal(foreignShopWithListings.status, 404);
+    assert.deepEqual(await foreignShopWithListings.json(), foreignProblem);
     const foreignShopQuery = await fetch(`${listingsUrl}?shopId=${SHOP_B}`, { headers: headers(SELLER_A) });
     assert.equal(foreignShopQuery.status, 400);
     assert.equal((await foreignShopQuery.json()).code, "INVALID_REQUEST");

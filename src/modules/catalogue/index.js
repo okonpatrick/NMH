@@ -171,19 +171,21 @@ export function createCatalogueService({ database } = {}) {
       const { pageSize, cursor, status } = parsePageControls(query, shopId);
       const result = await database.query(
         `SELECT ${LISTING_COLUMNS}, ${LISTING_CURSOR_TIMESTAMP}
-         FROM listings AS l
-         JOIN shops AS s ON s.id = l.shop_id
-         WHERE l.shop_id = $1
-           AND s.owner_user_id = $2
+         FROM shops AS s
+         LEFT JOIN listings AS l ON l.shop_id = s.id
            AND ($3::timestamptz IS NULL OR l.created_at > $3 OR (l.created_at = $3 AND l.id > $4::uuid))
            AND (l.status <> 'removed' OR $5::text = 'removed')
            AND ($5::text IS NULL OR l.status = $5)
+         WHERE s.id = $1
+           AND s.owner_user_id = $2
          ORDER BY l.created_at, l.id
          LIMIT $6`,
         [shopId, actor.userId, cursor?.createdAt ?? null, cursor?.id ?? null, status, pageSize + 1],
       );
-      const hasNextPage = result.rows.length > pageSize;
-      const pageRows = hasNextPage ? result.rows.slice(0, pageSize) : result.rows;
+      if (!result.rows.length) throw inaccessibleListing();
+      const listingRows = result.rows.filter(({ id }) => id !== null);
+      const hasNextPage = listingRows.length > pageSize;
+      const pageRows = hasNextPage ? listingRows.slice(0, pageSize) : listingRows;
       const data = pageRows.map(({ cursorCreatedAt, ...listing }) => listing);
       return {
         data,
