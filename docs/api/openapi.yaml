@@ -465,6 +465,7 @@ paths:
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
+        '501': {$ref: '#/components/responses/FeatureNotImplemented'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings/{listingId}/inventory:
@@ -481,6 +482,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Inventory'}
+        '501': {$ref: '#/components/responses/FeatureNotImplemented'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings/{listingId}/inventory/adjustments:
@@ -503,6 +505,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Inventory'}
+        '501': {$ref: '#/components/responses/FeatureNotImplemented'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/listings:
@@ -548,6 +551,7 @@ paths:
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
+        '501': {$ref: '#/components/responses/FeatureNotImplemented'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/listings/{listingId}:
@@ -567,6 +571,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
+        '501': {$ref: '#/components/responses/FeatureNotImplemented'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/shops/{shopId}:
@@ -583,6 +588,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PublicShop'}
+        '501': {$ref: '#/components/responses/FeatureNotImplemented'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/orders:
@@ -1184,6 +1190,27 @@ components:
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
+    FeatureNotImplemented:
+      description: Route is registered, but its module operation is not implemented yet.
+      headers:
+        X-Request-ID:
+          description: Request correlation identifier.
+          schema: {type: string}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error:
+                type: object
+                additionalProperties: false
+                required: [code, module, operation]
+                properties:
+                  code: {type: string, const: FEATURE_NOT_IMPLEMENTED}
+                  module: {type: string}
+                  operation: {type: string}
     Conflict:
       description: Request conflicts with the current resource state or a concurrent persistence operation; codes remain stable and do not expose database details.
       content:
