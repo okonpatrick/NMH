@@ -244,6 +244,19 @@ test("seller catalogue pages use bounded stable cursors scoped to shop and filte
     { status: 400, code: "INVALID_REQUEST" },
   );
   assert.equal(queries.length, 2);
+  await assert.rejects(
+    () => catalogue.listSellerListings({
+      actor,
+      params: { shopId: SHOP_A },
+      query: {
+        pageSize: "2",
+        status: "published",
+        cursor: `${firstPage.page.nextCursor}!`,
+      },
+    }),
+    { status: 400, code: "INVALID_REQUEST" },
+  );
+  assert.equal(queries.length, 2);
 });
 
 test("catalogue validates input before persistence and maps listing conflicts", async () => {

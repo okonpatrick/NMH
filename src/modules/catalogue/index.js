@@ -133,8 +133,11 @@ function parsePageControls(query = {}, shopId) {
   if (typeof query.cursor !== "string" || query.cursor.length < 1 || query.cursor.length > 512) {
     invalidPageControl();
   }
+  if (!/^[A-Za-z0-9_-]+$/.test(query.cursor)) invalidPageControl();
   try {
-    const cursor = JSON.parse(Buffer.from(query.cursor, "base64url").toString("utf8"));
+    const encodedCursor = Buffer.from(query.cursor, "base64url");
+    if (encodedCursor.toString("base64url") !== query.cursor) throw new Error("invalid cursor encoding");
+    const cursor = JSON.parse(encodedCursor.toString("utf8"));
     if (
       !validId(cursor?.id) ||
       !isCursorTimestamp(cursor?.createdAt) ||
