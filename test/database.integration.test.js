@@ -126,18 +126,107 @@ async function assertIdentityRegistrationSignIn(client) {
     );
     const sellerToken = signInBody.accessToken;
     const shopsEndpoint = `http://127.0.0.1:${server.address().port}/v1/seller/shops`;
+    const shopSlug = `integration-${randomUUID()}`;
     const createShop = await fetch(shopsEndpoint, {
       method: "POST",
       headers: {
         authorization: `Bearer ${sellerToken}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ name: "Integration Shop", slug: `integration-${randomUUID()}` }),
+      body: JSON.stringify({ name: "Integration Shop", slug: shopSlug }),
     });
     assert.equal(createShop.status, 201);
     const shop = await createShop.json();
     assert.equal(shop.name, "Integration Shop");
     assert.equal(shop.status, "active");
+    const persistedOwner = await client.query(
+      `SELECT shop.owner_user_id AS "ownerUserId", membership.user_id AS "memberUserId",
+              membership.membership_type AS "membershipType"
+       FROM shops AS shop
+       JOIN shop_memberships AS membership ON membership.shop_id = shop.id
+       WHERE shop.id = $1`,
+      [shop.id],
+    );
+    assert.deepEqual(persistedOwner.rows, [{
+      ownerUserId: registrationBody.user.id,
+      memberUserId: registrationBody.user.id,
+      membershipType: "owner",
+    }]);
+
+    const duplicateCreate = await fetch(shopsEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Duplicate Integration Shop", slug: shopSlug }),
+    });
+    assert.equal(duplicateCreate.status, 409);
+    assert.equal(
+      duplicateCreate.headers.get("content-type"),
+      "application/problem+json; charset=utf-8",
+    );
+    assert.deepEqual(await duplicateCreate.json(), {
+      type: "about:blank",
+      title: "Shop slug unavailable",
+      status: 409,
+      code: "SHOP_SLUG_UNAVAILABLE",
+    });
+    const retainedDuplicateSlug = await client.query(
+      "SELECT count(*)::int AS count FROM shops WHERE slug = $1",
+      [shopSlug],
+    );
+    assert.equal(retainedDuplicateSlug.rows[0].count, 1);
+
+    const secondShopSlug = `integration-second-${randomUUID()}`;
+    const createSecondShop = await fetch(shopsEndpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "Second Integration Shop", slug: secondShopSlug }),
+    });
+    assert.equal(createSecondShop.status, 201);
+    const secondShop = await createSecondShop.json();
+    const duplicateUpdate = await fetch(`${shopsEndpoint}/${secondShop.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${sellerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ slug: shopSlug }),
+    });
+    assert.equal(duplicateUpdate.status, 409);
+    assert.equal(
+      duplicateUpdate.headers.get("content-type"),
+      "application/problem+json; charset=utf-8",
+    );
+    assert.deepEqual(await duplicateUpdate.json(), {
+      type: "about:blank",
+      title: "Shop slug unavailable",
+      status: 409,
+      code: "SHOP_SLUG_UNAVAILABLE",
+    });
+    const unchangedSecondShop = await client.query(
+      "SELECT slug FROM shops WHERE id = $1",
+      [secondShop.id],
+    );
+    assert.equal(unchangedSecondShop.rows[0].slug, secondShopSlug);
+    const conflictEvents = events.filter((event) => event.event === "shops.conflict");
+    assert.equal(conflictEvents.length, 2);
+    for (const event of conflictEvents) {
+      assert.deepEqual(event, {
+        event: "shops.conflict",
+        request_id: event.request_id,
+        outcome: "conflict",
+        failure_category: "slug_conflict",
+        resource_type: "shop",
+        error_code: "SHOP_SLUG_UNAVAILABLE",
+      });
+      assert.equal(JSON.stringify(event).includes(shopSlug), false);
+      assert.equal(JSON.stringify(event).includes(registrationBody.user.id), false);
+    }
 
     const readShop = await fetch(`${shopsEndpoint}/${shop.id}`, {
       headers: { authorization: `Bearer ${sellerToken}` },
@@ -568,6 +657,12 @@ test(
       assert.equal(constraint("shops_pkey").contype, "p");
       assert.equal(constraint("shops_owner_fk").contype, "f");
       assert.equal(constraint("shops_owner_fk").confdeltype, "r");
+      assert.equal(constraint("shops_slug_uq").contype, "u");
+      assert.match(constraint("shops_slug_uq").definition, /UNIQUE \(slug\)/);
+      assert.match(constraint("shops_name_length").definition, /char_length\(name\) <= 120/);
+      assert.match(constraint("shops_slug_valid").definition, /char_length\(slug\).*>= 2/);
+      assert.match(constraint("shops_slug_valid").definition, /char_length\(slug\).*<= 80/);
+      assert.match(constraint("shops_slug_valid").definition, /\[a-z0-9\]/);
       assert.equal(constraint("listings_pkey").contype, "p");
       assert.equal(constraint("listings_shop_fk").contype, "f");
       assert.equal(constraint("listings_shop_fk").confdeltype, "r");

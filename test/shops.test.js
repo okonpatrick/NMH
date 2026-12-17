@@ -468,6 +468,19 @@ test("shop routes reject non-sellers and client-supplied ownership fields", asyn
   }
   assert.equal(database.snapshot().shops.size, 0);
 
+  const maximumLengthShop = await fetch(`${baseUrl}/v1/seller/shops`, {
+    method: "POST",
+    headers: authHeaders(SELLER_A, true),
+    body: JSON.stringify({
+      name: "😀".repeat(120),
+      slug: "a".repeat(80),
+    }),
+  });
+  assert.equal(maximumLengthShop.status, 201);
+  const maximumLengthShopBody = await maximumLengthShop.json();
+  assert.equal([...maximumLengthShopBody.name].length, 120);
+  assert.equal(maximumLengthShopBody.slug.length, 80);
+
   const duplicateSlug = await fetch(`${baseUrl}/v1/seller/shops`, {
     method: "POST",
     headers: authHeaders(SELLER_A, true),
@@ -481,7 +494,7 @@ test("shop routes reject non-sellers and client-supplied ownership fields", asyn
   });
   assert.equal(duplicate.status, 409);
   assert.equal((await duplicate.json()).code, "SHOP_SLUG_UNAVAILABLE");
-  assert.equal(database.snapshot().shops.size, 1);
+  assert.equal(database.snapshot().shops.size, 2);
 
   const secondShop = await fetch(`${baseUrl}/v1/seller/shops`, {
     method: "POST",
@@ -500,6 +513,19 @@ test("shop routes reject non-sellers and client-supplied ownership fields", asyn
   );
   assert.equal(duplicateUpdate.status, 409);
   assert.equal((await duplicateUpdate.json()).code, "SHOP_SLUG_UNAVAILABLE");
+
+  const minimumLengthUpdate = await fetch(
+    `${baseUrl}/v1/seller/shops/${secondShopId}`,
+    {
+      method: "PATCH",
+      headers: authHeaders(SELLER_B, true),
+      body: JSON.stringify({ name: "A", slug: "a1" }),
+    },
+  );
+  assert.equal(minimumLengthUpdate.status, 200);
+  const minimumLengthShop = await minimumLengthUpdate.json();
+  assert.equal(minimumLengthShop.name, "A");
+  assert.equal(minimumLengthShop.slug, "a1");
 
   const conflictEvents = events.filter((event) => event.event === "shops.conflict");
   assert.equal(conflictEvents.length, 2);
