@@ -27,6 +27,71 @@ The following are existing executable assertions, not planned scenarios:
 
 Contract comparison against [`src/http/routes.js`](../../src/http/routes.js) and the service implementations in [`src/modules/shops/index.js`](../../src/modules/shops/index.js) and [`src/modules/catalogue/index.js`](../../src/modules/catalogue/index.js) confirms the implemented seller paths, methods, body media types, and success shapes: shop `POST`/`PATCH` return `201`/`200`; listing `POST`/`GET`/`PATCH`/`DELETE` return `201`/`200`/`200`/`204`; seller collection returns `{data, page}` with default size 20, optional `nextCursor`, and stable `createdAt, id` ordering. The HTTP tests assert representative `400`, `403`, `404`, `409`, `422`, and `500` responses. OpenAPI now omits `503` from implemented shop/catalogue routes (unexpected persistence failures are `500` here), omits an archive `409` (repeated archive is `204`), and documents `501 FEATURE_NOT_IMPLEMENTED` for registered but stubbed public, publication, and inventory operations.
 
+### Source excerpts
+
+The route registration in `src/http/routes.js` binds the seller collection to the Catalogue service and keeps PATCH on the merge-patch media type:
+
+```js
+route("GET", /^\/v1\/seller\/shops\/([^/]+)\/listings$/, modules.catalogue,
+  "listSellerListings", { roles: ["seller"], pathParamNames: ["shopId"] }),
+route("PATCH", /^\/v1\/seller\/shops\/([^/]+)\/listings\/([^/]+)$/,
+  modules.catalogue, "updateListing", {
+    requiresJsonBody: true,
+    jsonContentTypes: ["application/merge-patch+json"],
+    roles: ["seller"],
+    pathParamNames: ["shopId", "listingId"],
+  }),
+```
+
+In `src/modules/catalogue/index.js`, the collection query preserves the owner predicate and stable keyset order; the response emits a cursor only when another page exists:
+
+```js
+WHERE s.id = $1
+  AND s.owner_user_id = $2
+ORDER BY l.created_at, l.id
+return {
+  data,
+  page: {
+    pageSize,
+    ...(hasNextPage
+      ? { nextCursor: encodeCursor(pageRows.at(-1), shopId, status, pageSize) }
+      : {}),
+  },
+};
+```
+
+The matching tests contain these observable assertions:
+
+```js
+await assert.rejects(
+  () => catalogue.getSellerListing({ actor: otherSeller, params: { shopId, listingId } }),
+  { status: 404, code: "NOT_FOUND" },
+);
+assert.equal(database.listings.get(listing.id).status, "removed");
+assert.deepEqual(await catalogue.listSellerListings({ actor: owner, params: { shopId: SHOP_A } }), {
+  data: [],
+  page: { pageSize: 20 },
+});
+```
+
+The real-PostgreSQL fixture additionally asserts stable duplicate translation and rollback state:
+
+```js
+assert.equal(duplicate.status, 409);
+assert.deepEqual(await duplicate.json(), {
+  type: "about:blank",
+  title: "Listing slug unavailable",
+  status: 409,
+  code: "LISTING_SLUG_UNAVAILABLE",
+});
+assert.deepEqual(rollbackState.rows[0], {
+  status: "pending",
+  seller_roles: 0,
+  shops: 0,
+  audit_events: 0,
+});
+```
+
 ## Verification commands
 
 From the repository root:
