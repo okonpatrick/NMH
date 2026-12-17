@@ -49,6 +49,4 @@ The following complete files are part of this branch and are the authoritative s
 - Published API contract: [docs/api/openapi.yaml](../api/openapi.yaml)
 - Verification narrative: [sprint-month-02-2-catalogue-ownership.md](./sprint-month-02-2-catalogue-ownership.md)
 
-The source files and this receipt should be included together when the submitted snapshot is reviewed. This receipt records observed results; it does not replace the linked executable sources.
-
-For snapshot systems that do not expose repository files reliably, the same listed executable tests and implementation sources are packaged as [catalogue-ownership-review-sources.zip](./catalogue-ownership-review-sources.zip). The archive is review packaging; the repository files remain the authoritative versions.
+The source files and this receipt should be included together when the submitted snapshot is reviewed. This receipt records observed results; it does not replace the linked executable sources. The complete executable files are UTF-8 text already tracked by this repository, and should be included directly rather than represented by a binary archive.
