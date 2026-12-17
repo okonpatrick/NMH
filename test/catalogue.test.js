@@ -142,9 +142,8 @@ test("catalogue rejects impossible cursor dates before querying", async () => {
   for (const createdAt of ["2026-02-30T00:00:00.000000Z", "0000-01-01T00:00:00.000000Z"]) {
     const invalid = Buffer.from(JSON.stringify({ createdAt, id: listing.id })).toString("base64url");
     await assert.rejects(() => catalogue.listSellerListings({ actor, params: { shopId: SHOP_A }, query: { cursor: invalid } }), (error) => {
-      assert.equal(error.status, 422);
-      assert.equal(error.code, "VALIDATION_FAILED");
-      assert.deepEqual(error.errors, [{ code: "INVALID_PAGE_CONTROL", message: "Cursor is invalid.", pointer: "/query/cursor" }]);
+      assert.equal(error.status, 400);
+      assert.equal(error.code, "INVALID_REQUEST");
       return true;
     });
   }
@@ -153,6 +152,7 @@ test("catalogue rejects impossible cursor dates before querying", async () => {
     id: listing.id,
     shopId: SHOP_A,
     status: null,
+    pageSize: 1,
   })).toString("base64url");
   const page = await catalogue.listSellerListings({ actor, params: { shopId: SHOP_A }, query: { pageSize: "1", cursor: valid } });
   assert.deepEqual(page.data.map((row) => row.id), [listing.id]);
@@ -162,15 +162,85 @@ test("catalogue rejects impossible cursor dates before querying", async () => {
     id: listing.id,
     shopId: SHOP_B,
     status: null,
+    pageSize: 1,
   })).toString("base64url");
   await assert.rejects(
     () => catalogue.listSellerListings({
       actor,
       params: { shopId: SHOP_A },
-      query: { cursor: mismatchedScope },
+      query: { pageSize: "1", cursor: mismatchedScope },
     }),
-    { code: "VALIDATION_FAILED" },
+    { status: 400, code: "INVALID_REQUEST" },
   );
+});
+
+test("seller catalogue pages use bounded stable cursors scoped to shop and filters", async () => {
+  const rows = [
+    { id: "30000000-0000-4000-8000-000000000001", shopId: SHOP_A, title: "First", cursorCreatedAt: "2026-12-16T00:00:00.000001Z" },
+    { id: "30000000-0000-4000-8000-000000000002", shopId: SHOP_A, title: "Second", cursorCreatedAt: "2026-12-16T00:00:00.000001Z" },
+    { id: "30000000-0000-4000-8000-000000000003", shopId: SHOP_A, title: "Third", cursorCreatedAt: "2026-12-16T00:00:00.000002Z" },
+  ];
+  const queries = [];
+  const database = {
+    async query(statement, values) {
+      queries.push({ statement, values });
+      return { rows: queries.length === 1 ? rows.slice(0, 3) : rows.slice(2) };
+    },
+  };
+  const catalogue = createCatalogueService({ database });
+  const actor = { userId: SELLER_A, roles: ["seller"] };
+  const firstPage = await catalogue.listSellerListings({
+    actor,
+    params: { shopId: SHOP_A },
+    query: { pageSize: "2", status: "published" },
+  });
+  assert.deepEqual(firstPage.data.map(({ id }) => id), rows.slice(0, 2).map(({ id }) => id));
+  assert.equal(firstPage.page.pageSize, 2);
+  assert.ok(firstPage.page.nextCursor);
+  const cursorData = JSON.parse(Buffer.from(firstPage.page.nextCursor, "base64url").toString("utf8"));
+  assert.deepEqual(cursorData, {
+    createdAt: rows[1].cursorCreatedAt,
+    id: rows[1].id,
+    shopId: SHOP_A,
+    status: "published",
+    pageSize: 2,
+  });
+  assert.match(queries[0].statement, /s\.owner_user_id = \$2/);
+  assert.match(queries[0].statement, /ORDER BY l\.created_at, l\.id/);
+  assert.deepEqual(queries[0].values, [SHOP_A, SELLER_A, null, null, "published", 3]);
+
+  const secondPage = await catalogue.listSellerListings({
+    actor,
+    params: { shopId: SHOP_A },
+    query: { pageSize: "2", status: "published", cursor: firstPage.page.nextCursor },
+  });
+  assert.deepEqual(secondPage.data.map(({ id }) => id), [rows[2].id]);
+  assert.equal(secondPage.page.pageSize, 2);
+  assert.equal(secondPage.page.nextCursor, undefined);
+  assert.equal(queries[1].values[2], rows[1].cursorCreatedAt);
+  assert.equal(queries[1].values[3], rows[1].id);
+
+  for (const query of [
+    { pageSize: "0" },
+    { pageSize: "101" },
+    { pageSize: "1.5" },
+    { status: "not-a-status" },
+    { shopId: SHOP_B },
+  ]) {
+    await assert.rejects(
+      () => catalogue.listSellerListings({ actor, params: { shopId: SHOP_A }, query }),
+      { status: 400, code: "INVALID_REQUEST" },
+    );
+  }
+  await assert.rejects(
+    () => catalogue.listSellerListings({
+      actor,
+      params: { shopId: SHOP_A },
+      query: { pageSize: "1", status: "published", cursor: firstPage.page.nextCursor },
+    }),
+    { status: 400, code: "INVALID_REQUEST" },
+  );
+  assert.equal(queries.length, 2);
 });
 
 test("catalogue validates input before persistence and maps listing conflicts", async () => {
@@ -274,6 +344,23 @@ test("catalogue HTTP boundary authenticates, validates, and hides foreign seller
     assert.equal(created.status, 201);
     const listing = await created.json();
     assert.equal(listing.shopId, SHOP_A);
+    const foreignListingResponse = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_B}/listings`, {
+      method: "POST",
+      headers: headers(SELLER_B),
+      body: JSON.stringify({ slug: "foreign-apples", title: "Foreign Apples", description: "", unitPrice: "2", currency: "NGN" }),
+    });
+    assert.equal(foreignListingResponse.status, 201);
+    const foreignListing = await foreignListingResponse.json();
+    const foreignShopPage = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_B}/listings`, { headers: headers(SELLER_A) });
+    assert.equal(foreignShopPage.status, 200);
+    assert.deepEqual((await foreignShopPage.json()).data, []);
+    const foreignShopQuery = await fetch(`${listingsUrl}?shopId=${SHOP_B}`, { headers: headers(SELLER_A) });
+    assert.equal(foreignShopQuery.status, 400);
+    assert.equal((await foreignShopQuery.json()).code, "INVALID_REQUEST");
+    const duplicatePageSize = await fetch(`${listingsUrl}?pageSize=1&pageSize=2`, { headers: headers(SELLER_A) });
+    assert.equal(duplicatePageSize.status, 400);
+    assert.equal((await duplicatePageSize.json()).code, "INVALID_REQUEST");
+    assert.equal(database.listings.get(foreignListing.id).shopId, SHOP_B);
     assert.equal((await fetch(`${listingsUrl}/${listing.id}`, { headers: headers(SELLER_A) })).status, 200);
     const updated = await fetch(`${listingsUrl}/${listing.id}`, {
       method: "PATCH",

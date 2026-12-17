@@ -555,14 +555,13 @@ async function assertCatalogueOwnershipHttp(client) {
     for (const createdAt of ["2026-02-30T00:00:00.000000Z", "0000-01-01T00:00:00.000000Z"]) {
       const invalidCursorToken = Buffer.from(JSON.stringify({ createdAt, id: thirdListing.id })).toString("base64url");
       const invalidCursor = await fetch(`${listingsUrl}?pageSize=1&cursor=${encodeURIComponent(invalidCursorToken)}`, { headers: headersFor(sellerA) });
-      assert.equal(invalidCursor.status, 422);
+      assert.equal(invalidCursor.status, 400);
       assert.equal(invalidCursor.headers.get("content-type"), "application/problem+json; charset=utf-8");
       const cursorProblem = await invalidCursor.json();
       assert.equal(cursorProblem.type, "about:blank");
-      assert.equal(cursorProblem.title, "Validation failed");
-      assert.equal(cursorProblem.status, 422);
-      assert.equal(cursorProblem.code, "VALIDATION_FAILED");
-      assert.deepEqual(cursorProblem.errors, [{ code: "INVALID_PAGE_CONTROL", message: "Cursor is invalid.", pointer: "/query/cursor" }]);
+      assert.equal(cursorProblem.title, "Invalid request");
+      assert.equal(cursorProblem.status, 400);
+      assert.equal(cursorProblem.code, "INVALID_REQUEST");
     }
     const detailUrl = `${listingsUrl}/${firstListing.id}`;
     assert.equal((await (await fetch(detailUrl, { headers: headersFor(sellerA) })).json()).id, firstListing.id);

@@ -84,13 +84,11 @@ function requireSeller(actor) {
 
 function validId(id) { return typeof id === "string" && UUID_PATTERN.test(id); }
 
-function invalidPageControl(pointer, message) {
-  throw validationError([{ code: "INVALID_PAGE_CONTROL", message, pointer }]);
-}
-
-function invalidListingStatus() {
+function invalidPageControl() {
   throw new CatalogueError({ status: 400, code: "INVALID_REQUEST", title: "Invalid request" });
 }
+
+const SELLER_LIST_QUERY_FIELDS = new Set(["pageSize", "cursor", "status"]);
 
 const CURSOR_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/;
 
@@ -111,21 +109,29 @@ function isCursorTimestamp(value) {
 }
 
 function parsePageControls(query = {}, shopId) {
+  if (
+    query === null ||
+    typeof query !== "object" ||
+    Array.isArray(query) ||
+    Object.keys(query).some((field) => !SELLER_LIST_QUERY_FIELDS.has(field))
+  ) {
+    invalidPageControl();
+  }
   const pageSizeValue = query.pageSize ?? "20";
-  if (!/^[1-9][0-9]*$/.test(pageSizeValue)) {
-    invalidPageControl("/query/pageSize", "Page size must be an integer from 1 to 100.");
+  if (typeof pageSizeValue !== "string" || !/^[1-9][0-9]*$/.test(pageSizeValue)) {
+    invalidPageControl();
   }
   const pageSize = Number(pageSizeValue);
   if (pageSize < 1 || pageSize > 100) {
-    invalidPageControl("/query/pageSize", "Page size must be an integer from 1 to 100.");
+    invalidPageControl();
   }
   const status = query.status ?? null;
-  if (status !== null && !LISTING_STATUSES.has(status)) {
-    invalidListingStatus();
+  if (status !== null && (typeof status !== "string" || !LISTING_STATUSES.has(status))) {
+    invalidPageControl();
   }
   if (query.cursor === undefined) return { pageSize, cursor: null, status };
   if (typeof query.cursor !== "string" || query.cursor.length < 1 || query.cursor.length > 512) {
-    invalidPageControl("/query/cursor", "Cursor is invalid.");
+    invalidPageControl();
   }
   try {
     const cursor = JSON.parse(Buffer.from(query.cursor, "base64url").toString("utf8"));
@@ -133,22 +139,24 @@ function parsePageControls(query = {}, shopId) {
       !validId(cursor?.id) ||
       !isCursorTimestamp(cursor?.createdAt) ||
       cursor?.shopId !== shopId ||
-      (cursor?.status ?? null) !== status
+      cursor?.status !== status ||
+      cursor?.pageSize !== pageSize
     ) {
       throw new Error("invalid cursor");
     }
     return { pageSize, cursor, status };
   } catch {
-    invalidPageControl("/query/cursor", "Cursor is invalid.");
+    invalidPageControl();
   }
 }
 
-function encodeCursor(listing, shopId, status) {
+function encodeCursor(listing, shopId, status, pageSize) {
   return Buffer.from(JSON.stringify({
     createdAt: listing.cursorCreatedAt,
     id: listing.id,
     shopId,
     status,
+    pageSize,
   })).toString("base64url");
 }
 
@@ -182,7 +190,7 @@ export function createCatalogueService({ database } = {}) {
         page: {
           pageSize,
           ...(hasNextPage
-            ? { nextCursor: encodeCursor(pageRows.at(-1), shopId, status) }
+            ? { nextCursor: encodeCursor(pageRows.at(-1), shopId, status, pageSize) }
             : {}),
         },
       };
