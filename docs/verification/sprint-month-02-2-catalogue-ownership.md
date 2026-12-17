@@ -109,7 +109,14 @@ node --test --test-concurrency=1 test/database.integration.test.js
 
 The integration test applies the migration chain inside a uniquely named temporary schema and drops that schema afterward. Never point it at a development or production database.
 
-Latest local results: `node --test --test-concurrency=1` reports 50 tests, 49 passed, 0 failed, and 1 skipped; `python -m openapi_spec_validator docs/api/openapi.yaml` reports `OK`. The direct database command reports its single PostgreSQL integration test as skipped, not passed. No eligible isolated test database is available in this environment: `TEST_DATABASE_URL` is unset, there is no local PostgreSQL server listening, and the configured non-test target was not used.
+Executed against Docker Desktop 4.102.0 / Docker Engine 29.10.1 with the disposable `nmh-postgres-test` container (PostgreSQL 18.7, database `nmh_test`) and `TEST_DATABASE_URL` set in the test process:
+
+- `node --test --test-concurrency=1 test/database.integration.test.js`: 1 test passed, 0 failed, 0 skipped.
+- `node --test --test-concurrency=1`: 50 tests passed, 0 failed, 0 skipped.
+- `python -m openapi_spec_validator docs/api/openapi.yaml`: `OK`.
+- Migrations `001`–`006` applied in the integration test's temporary schema.
+
+The test URL and password are local disposable-test credentials and are not stored in the repository or this document.
 
 ## Expected outcomes and diagnostics
 
@@ -120,7 +127,7 @@ Latest local results: `node --test --test-concurrency=1` reports 50 tests, 49 pa
 - Multi-step shop creation is atomic: a failed membership write leaves no shop or membership behind.
 - Unexpected persistence faults return a generic `500 INTERNAL_ERROR`. Operators correlate with `X-Request-ID` and safe fields on `persistence.failure_translated` or `persistence.operation_failed` (`operation`, `resource_type`, `outcome`, `failure_category`, `error_code`, sanitized `database_error_code`); logs exclude SQL, bodies, credentials, and personal values.
 
-The source contains the real PostgreSQL assertions described above, but they have not been executed in this environment. A test database URL must point to a dedicated PostgreSQL database whose name contains `test`; configure that target and rerun the documented integration command before claiming database-backed results. The unit/HTTP suite and OpenAPI validation are verified locally.
+The real PostgreSQL assertions described above execute against PostgreSQL when `TEST_DATABASE_URL` names a dedicated database containing `test`. Set the variable in each new terminal/session and keep Docker Desktop running for the container-backed run.
 
 ## Remaining scope
 
