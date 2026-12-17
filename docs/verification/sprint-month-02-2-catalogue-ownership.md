@@ -15,6 +15,18 @@ The local development seed in `db/seeds/local_development.sql` provides two fict
 | HTTP/API | Shop and catalogue tests exercise authenticated CRUD, filtering and cursor pagination, malformed input, duplicate/conflict responses, and cross-seller reads/mutations. `docs/api/openapi.yaml` is validated independently. |
 | Operations | The [identity and seller catalogue runbook](../operations/identity-authorization-runbook.md) documents local migrations/seeding, obtaining seller credentials safely, representative API calls, request-ID tracing, safe log fields, and common ownership/constraint failures. |
 
+## Source assertions and contract comparison
+
+The following are existing executable assertions, not planned scenarios:
+
+- [Shop unit and HTTP tests](../../test/shops.test.js#L331): `shop creation, reads, and updates are scoped to the verified seller` checks `201` creation, owner membership, own `200` reads/updates, non-seller `403`, foreign/missing `404` equivalence, unchanged data after denial, and redacted ownership logs. The test at [line 448](../../test/shops.test.js#L448) checks invalid/missing fields and forged owner input return `422`, duplicate create/update returns `409 SHOP_SLUG_UNAVAILABLE`, and validation does not write a shop. [Persistence tests](../../test/shops.test.js#L567) check generic `500` rollback and known `23514` translation.
+- [Catalogue service tests](../../test/catalogue.test.js#L98) check owner create/list/read/update, reject other-owner and wrong-parent create/read/update/archive with `NOT_FOUND`, and confirm archived listings are hidden by default but returned by `status=removed`. [Validation and pagination tests](../../test/catalogue.test.js#L180) check stable order, cursor scope to shop/status/page size, page boundaries, invalid controls, and that malformed cursors do not issue another query. The [validation test](../../test/catalogue.test.js#L262) checks invalid listing fields are rejected before writes and duplicate slugs map to a conflict.
+- [Catalogue HTTP test](../../test/catalogue.test.js#L376) checks unauthenticated and non-seller denial, an owned empty page, missing/foreign shop equivalence, malformed JSON/query/body, create/read/update/archive responses, duplicate/status filtering, and foreign seller read/update/archive attempts returning `404` without mutation.
+- [Authorization policy tests](../../test/authorization.test.js#L11) enumerate allowed and denied role capabilities. The ownership test at [line 35](../../test/authorization.test.js#L35) allows the matching seller/shop, rejects a different seller with `404`, rejects customer/administrator with `403`, and verifies no ownership query is made for those role denials.
+- [PostgreSQL API fixture](../../test/database.integration.test.js#L493) creates two sellers with separately owned shops, creates three listings, verifies persisted shop ownership and stable three-page cursor traversal, malformed cursor `400`, duplicate listing `409 LISTING_SLUG_UNAVAILABLE`, cross-seller detail/update/archive `404`, and soft-archive filtering. The database test at [line 628](../../test/database.integration.test.js#L628) applies migrations and directly asserts listing foreign-key, slug/value, status, and non-negative price constraints. The integration rollback assertion at [line 446](../../test/database.integration.test.js#L446) verifies a failed transactional approval leaves the application pending and creates no seller role, shop, or audit row.
+
+Contract comparison against [`src/http/routes.js`](../../src/http/routes.js) and the service implementations in [`src/modules/shops/index.js`](../../src/modules/shops/index.js) and [`src/modules/catalogue/index.js`](../../src/modules/catalogue/index.js) confirms the implemented seller paths, methods, body media types, and success shapes: shop `POST`/`PATCH` return `201`/`200`; listing `POST`/`GET`/`PATCH`/`DELETE` return `201`/`200`/`200`/`204`; seller collection returns `{data, page}` with default size 20, optional `nextCursor`, and stable `createdAt, id` ordering. The HTTP tests assert representative `400`, `403`, `404`, `409`, `422`, and `500` responses. OpenAPI now omits `503` from implemented shop/catalogue routes (unexpected persistence failures are `500` here), omits an archive `409` (repeated archive is `204`), and documents `501 FEATURE_NOT_IMPLEMENTED` for registered but stubbed public, publication, and inventory operations.
+
 ## Verification commands
 
 From the repository root:
@@ -32,6 +44,8 @@ node --test --test-concurrency=1 test/database.integration.test.js
 
 The integration test applies the migration chain inside a uniquely named temporary schema and drops that schema afterward. Never point it at a development or production database.
 
+Latest local results: `node --test --test-concurrency=1` reports 50 tests, 49 passed, 0 failed, and 1 skipped; `python -m openapi_spec_validator docs/api/openapi.yaml` reports `OK`. The direct database command reports its single PostgreSQL integration test as skipped, not passed. No eligible isolated test database is available in this environment: `TEST_DATABASE_URL` is unset, there is no local PostgreSQL server listening, and the configured non-test target was not used.
+
 ## Expected outcomes and diagnostics
 
 - An owner's empty shop returns an empty page; a missing or foreign shop returns the same `404 NOT_FOUND`.
@@ -41,7 +55,7 @@ The integration test applies the migration chain inside a uniquely named tempora
 - Multi-step shop creation is atomic: a failed membership write leaves no shop or membership behind.
 - Unexpected persistence faults return a generic `500 INTERNAL_ERROR`. Operators correlate with `X-Request-ID` and safe fields on `persistence.failure_translated` or `persistence.operation_failed` (`operation`, `resource_type`, `outcome`, `failure_category`, `error_code`, sanitized `database_error_code`); logs exclude SQL, bodies, credentials, and personal values.
 
-In the current verification environment, `TEST_DATABASE_URL` was not configured, so the real PostgreSQL integration test is skipped by the full test run. The mock-database unit and HTTP tests and OpenAPI validation still run locally; configure the isolated database above to execute the database evidence.
+The source contains the real PostgreSQL assertions described above, but they have not been executed in this environment. A test database URL must point to a dedicated PostgreSQL database whose name contains `test`; configure that target and rerun the documented integration command before claiming database-backed results. The unit/HTTP suite and OpenAPI validation are verified locally.
 
 ## Remaining scope
 

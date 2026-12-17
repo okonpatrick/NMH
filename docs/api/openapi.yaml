@@ -209,7 +209,6 @@ paths:
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
-        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
     post:
       tags: [Shops]
@@ -240,7 +239,6 @@ paths:
         '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/InternalError'}
-        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}:
@@ -261,7 +259,6 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
-        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
     patch:
       tags: [Shops]
@@ -293,7 +290,6 @@ paths:
         '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/InternalError'}
-        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings:
@@ -322,7 +318,6 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
-        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
     post:
       tags: [Listings]
@@ -354,7 +349,6 @@ paths:
         '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/InternalError'}
-        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings/{listingId}:
@@ -376,7 +370,6 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
-        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
     patch:
       tags: [Listings]
@@ -408,7 +401,6 @@ paths:
         '415': {$ref: '#/components/responses/UnsupportedMediaType'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/InternalError'}
-        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
     delete:
       tags: [Listings]
@@ -421,14 +413,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409':
-          description: The listing cannot be removed in its current state or a concurrent persistence conflict prevented the update.
-          content:
-            application/problem+json:
-              schema: {$ref: '#/components/schemas/Problem'}
-              example: {type: 'about:blank', title: Conflict, status: 409, code: LISTING_STATE_CONFLICT}
         '500': {$ref: '#/components/responses/InternalError'}
-        '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings/{listingId}/publication:
