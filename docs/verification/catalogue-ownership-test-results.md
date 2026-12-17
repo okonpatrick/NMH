@@ -2,9 +2,7 @@
 
 Tested branch: `sprint/month-02-2-d88b9711`
 
-Tested source revision: `a5211d6fd5d4c649ed919fcd8674c52f0fea452d`
-
-This revision is the tested source snapshot. A later evidence/documentation commit may add only verification packaging; it must not be presented as the source revision that produced this run.
+Tested source revision: `f1ec8d3bf7b1692147e3b06818a49336cec83448`
 
 ## Environment
 
