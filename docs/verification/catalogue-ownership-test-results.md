@@ -2,11 +2,9 @@
 
 Tested branch: `sprint/month-02-2-d88b9711`
 
-Tested source revision: `f1ec8d3bf7b1692147e3b06818a49336cec83448`
+Tested and reviewed source revision: `9caab28eeb125505537cd61be5ff997ef7c42d71`
 
-Reviewed head: `86ed78c7161625d16a6629a722b1e08801c6cc06`
-
-The relevant test, route, service, and OpenAPI source files are unchanged between the tested source revision and the reviewed head. `git diff f1ec8d3..86ed78c -- test/shops.test.js test/catalogue.test.js test/authorization.test.js test/database.integration.test.js src/http/routes.js src/modules/shops/index.js src/modules/catalogue/index.js docs/api/openapi.yaml` has no output.
+The receipt was rerun at this revision. A later receipt-only follow-up commit may update this document; it does not change executable test or implementation sources.
 
 ## Environment
 
@@ -68,4 +66,4 @@ At the reviewed head, the authoritative source files have these SHA-256 hashes:
 | `0cfa6eba903f619ccda6efcf532763acbabdd4b75ddfabd7525546684f419df8` | `src/modules/catalogue/index.js` |
 | `4446dd41d0b1930a669029f93ebfb2b92c9fe0a3b3e73f05f36832f5b99a143a` | `docs/api/openapi.yaml` |
 
-Complete files on GitHub: [tests and routes](https://github.com/okonpatrick/NMH/tree/86ed78c7161625d16a6629a722b1e08801c6cc06), [OpenAPI](https://github.com/okonpatrick/NMH/blob/86ed78c7161625d16a6629a722b1e08801c6cc06/docs/api/openapi.yaml).
+Complete files on GitHub: [tests and routes](https://github.com/okonpatrick/NMH/tree/9caab28eeb125505537cd61be5ff997ef7c42d71), [OpenAPI](https://github.com/okonpatrick/NMH/blob/9caab28eeb125505537cd61be5ff997ef7c42d71/docs/api/openapi.yaml).
