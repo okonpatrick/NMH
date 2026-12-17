@@ -8,7 +8,11 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.js",
-    "test": "node --test",
+    "test": "node --test --test-concurrency=1",
+    "test:integration": "node --test --test-concurrency=1 test/database.integration.test.js",
+    "test:db:up": "docker compose -f compose.test.yaml up -d --wait",
+    "test:db:down": "docker compose -f compose.test.yaml down -v",
+    "test:clean": "docker compose -f compose.test.yaml down -v",
     "db:migrate": "node --env-file-if-exists=.env scripts/database.js migrate",
     "db:status": "node --env-file-if-exists=.env scripts/database.js status",
     "db:reset": "node --env-file-if-exists=.env scripts/database.js reset",
