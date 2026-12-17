@@ -118,6 +118,8 @@ Executed against Docker Desktop 4.102.0 / Docker Engine 29.10.1 with the disposa
 
 The test URL and password are local disposable-test credentials and are not stored in the repository or this document.
 
+An independent [test receipt](./catalogue-ownership-test-results.md) records the commands, environment, pass/skip counts, and complete source manifest for review.
+
 ## Expected outcomes and diagnostics
 
 - An owner's empty shop returns an empty page; a missing or foreign shop returns the same `404 NOT_FOUND`.
