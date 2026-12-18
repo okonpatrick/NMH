@@ -290,6 +290,8 @@ test("catalogue validates input before persistence and maps listing conflicts", 
     { ...requiredBody, title: "   " },
     { ...requiredBody, title: "Bad\u0000Title" },
     { ...requiredBody, title: "x".repeat(141) },
+    { ...requiredBody, description: "Bad\u0000Description" },
+    { ...requiredBody, description: "Bad\u000bDescription" },
     { ...requiredBody, status: "published" },
     { ...requiredBody, unitPrice: "10000000000.00" },
     { ...requiredBody, currency: "ngn" },
@@ -302,13 +304,18 @@ test("catalogue validates input before persistence and maps listing conflicts", 
   }
   assert.equal(database.listings.size, 0);
   const unicodeDescription = "🍎".repeat(5000);
+  await catalogue.createListing({
+    actor,
+    params: { shopId: SHOP_A },
+    body: { slug: "whitespace-description", title: "Whitespace description", description: "Line one\nLine\t two", unitPrice: "1", currency: "NGN" },
+  });
   const unicodeListing = await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "unicode-apples", title: "Unicode apples", description: unicodeDescription, unitPrice: "1", currency: "NGN" } });
   assert.equal(unicodeListing.description, unicodeDescription);
   const maxPriceListing = await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "maximum-price", title: "Maximum Price", description: "", unitPrice: "9999999999.99", currency: "NGN" } });
   assert.equal(maxPriceListing.unitPrice, "9999999999.99");
   await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "above-maximum-price", title: "Above Maximum", description: "", unitPrice: "10000000000.00", currency: "NGN" } }), { code: "VALIDATION_FAILED" });
   await assert.rejects(() => catalogue.createListing({ actor, params: { shopId: SHOP_A }, body: { slug: "too-long-description", title: "Too long", description: `${unicodeDescription}🍎`, unitPrice: "1", currency: "NGN" } }), { code: "VALIDATION_FAILED" });
-  assert.equal(database.listings.size, 2);
+  assert.equal(database.listings.size, 3);
   const body = { slug: "bananas", title: "Bananas", description: "Ripe", unitPrice: "10", currency: "NGN" };
   const listing = await catalogue.createListing({ actor, params: { shopId: SHOP_A }, body });
   await assert.rejects(
@@ -316,6 +323,14 @@ test("catalogue validates input before persistence and maps listing conflicts", 
       actor,
       params: { shopId: SHOP_A, listingId: listing.id },
       body: { status: "removed" },
+    }),
+    { code: "VALIDATION_FAILED" },
+  );
+  await assert.rejects(
+    () => catalogue.updateListing({
+      actor,
+      params: { shopId: SHOP_A, listingId: listing.id },
+      body: { description: "Bad\u0000Description" },
     }),
     { code: "VALIDATION_FAILED" },
   );
