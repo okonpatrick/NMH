@@ -951,7 +951,7 @@ components:
       description: Seller-editable fields only. id, shopId, status, availability, inventory, and timestamps are assigned or derived by the server.
       properties:
         slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 120}
-        title: {type: string, minLength: 1, maxLength: 140, description: Trimmed; length is measured in Unicode code points.}
+        title: {type: string, minLength: 1, maxLength: 140, pattern: '^[^\u0000-\u001f\u007f]*[^\s\u0000-\u001f\u007f][^\u0000-\u001f\u007f]*$', description: Trimmed; length is measured in Unicode code points; blank and control-character titles are rejected.}
         description: {type: string, maxLength: 5000, description: Length is measured in Unicode code points.}
         unitPrice: {$ref: '#/components/schemas/Price'}
         currency: {type: string, pattern: '^[A-Z]{3}$'}
@@ -962,7 +962,7 @@ components:
       description: At least one editable field is required. id, shopId, status, availability, inventory, and timestamps are server-controlled and cannot be changed here.
       properties:
         slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 120}
-        title: {type: string, minLength: 1, maxLength: 140, description: Trimmed; length is measured in Unicode code points.}
+        title: {type: string, minLength: 1, maxLength: 140, pattern: '^[^\u0000-\u001f\u007f]*[^\s\u0000-\u001f\u007f][^\u0000-\u001f\u007f]*$', description: Trimmed; length is measured in Unicode code points; blank and control-character titles are rejected.}
         description: {type: string, maxLength: 5000, description: Length is measured in Unicode code points.}
         unitPrice: {$ref: '#/components/schemas/Price'}
         currency: {type: string, pattern: '^[A-Z]{3}$'}

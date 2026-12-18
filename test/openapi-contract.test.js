@@ -64,4 +64,9 @@ test("implemented HTTP routes are represented in the OpenAPI contract", async ()
   assert.match(document, /\/v1\/seller\/shops\/\{shopId\}\/listings:\s*\n[\s\S]*?name: pageSize/);
   assert.match(document, /action:\s*\{type: string, enum: \[publish, pause\]\}/);
   assert.match(document, /SellerListingPage/);
+  const titlePatterns = document.match(
+    /title: \{type: string, minLength: 1, maxLength: 140, pattern: '[^']+', description:[^}]*blank and control-character titles are rejected\.\}/g,
+  ) ?? [];
+  assert.equal(titlePatterns.length, 2);
+  assert.ok(document.includes("blank and control-character titles are rejected"));
 });
