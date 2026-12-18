@@ -1,0 +1,89 @@
+name: Verification evidence
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verification:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: nmh_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: NmhTestOnly2026
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d nmh_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:NmhTestOnly2026@127.0.0.1:55432/nmh_test
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install OpenAPI validator
+        run: python -m pip install openapi-spec-validator
+
+      - name: Run complete test suite
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee complete-test.log
+
+      - name: Run dedicated database integration test
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test --test-concurrency=1 test/database.integration.test.js 2>&1 | tee database-integration.log
+
+      - name: Confirm database integration test was not skipped
+        if: always()
+        shell: bash
+        run: |
+          grep -Eq '^# skipped 0$' database-integration.log
+
+      - name: Validate OpenAPI specification
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m openapi_spec_validator docs/api/openapi.yaml 2>&1 | tee openapi-validation.log
+
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-evidence
+          if-no-files-found: error
+          path: |
+            complete-test.log
+            database-integration.log
+            openapi-validation.log
