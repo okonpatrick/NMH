@@ -65,6 +65,26 @@ if ($page.page.nextCursor) {
 
 Repeat listing creation with at least two unique slugs to exercise cursor continuation. `GET` with no status omits removed listings; `?status=removed` shows archived rows. Update with `PATCH` and `application/merge-patch+json`, then archive with `DELETE`; archive is a soft removal and does not change stock. A seller attempting to read or mutate the other seller's shop/listings receives the same `404 NOT_FOUND` as a missing resource. Duplicate shop/listing slugs return their documented `409` codes; malformed query controls return `400 INVALID_REQUEST`; invalid listing fields return `422 VALIDATION_FAILED`.
 
+Use the listing ID returned from creation to exercise update and archive:
+
+```powershell
+Invoke-RestMethod -Method Patch `
+  -Uri "$baseUrl/v1/seller/shops/$($shop.id)/listings/$($listing.id)" `
+  -Headers $sellerHeaders -ContentType "application/merge-patch+json" `
+  -Body (@{ title = "Orchard Apple Crate" } | ConvertTo-Json)
+
+Invoke-WebRequest -Method Delete `
+  -Uri "$baseUrl/v1/seller/shops/$($shop.id)/listings/$($listing.id)" `
+  -Headers $sellerHeaders
+
+Invoke-RestMethod -Uri "$baseUrl/v1/seller/shops/$($shop.id)/listings?status=removed" `
+  -Headers $sellerHeaders
+```
+
+The first archive response is `204` with no body. Repeating it is also `204`;
+the listing remains soft-removed and is omitted from default collection
+results. Cross-seller archive attempts return `404 NOT_FOUND`.
+
 ## Investigating denials safely
 
 Every response includes `X-Request-ID`. Preserve that value, route, status, and stable problem `code` when investigating. Search structured logs by `request_id`; persistence events include safe `operation`, `resource_type`, `outcome`, `failure_category`, `error_code`, and (for translated database failures) `database_error_code`. Do not request or log passwords, tokens, authorization headers, `DATABASE_URL`, request bodies, SQL, or database constraint names.
@@ -81,6 +101,13 @@ Every response includes `X-Request-ID`. Preserve that value, route, status, and 
 ## Verification
 
 Run `node --test --test-concurrency=1` for role-policy, shop/listing validation, lifecycle, pagination, authenticated API, malformed-input, ownership, and safe persistence-error tests. Run `python -m openapi_spec_validator docs/api/openapi.yaml` to validate the contract. Set `TEST_DATABASE_URL` to a dedicated PostgreSQL database whose name contains `test`, then rerun the Node test command to execute migration-backed relational constraints, duplicate translation, shop transaction rollback, and seller API integration checks. The integration suite creates and removes a uniquely named temporary schema.
+
+For a fresh complete-snapshot submission, commit the review changes, confirm
+the working tree is clean, and run `npm run verification:package`. Submit the
+generated archive together with
+`docs/verification/nmh-verification-sources.sha256.txt` and the matching branch
+HEAD commit. The contract matrix is
+[catalogue-contract-review.md](../verification/catalogue-contract-review.md).
 
 ## Known limitations and deferred decisions
 

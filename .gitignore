@@ -9,3 +9,5 @@ Thumbs.db
 .vscode/
 .idea/
 node_modules/
+docs/verification/nmh-verification-sources.zip
+docs/verification/nmh-verification-sources.sha256.txt

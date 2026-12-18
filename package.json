@@ -13,6 +13,7 @@
     "test:db:up": "docker compose -f compose.test.yaml up -d --wait",
     "test:db:down": "docker compose -f compose.test.yaml down -v",
     "test:clean": "docker compose -f compose.test.yaml down -v",
+    "verification:package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-verification-package.ps1",
     "db:migrate": "node --env-file-if-exists=.env scripts/database.js migrate",
     "db:status": "node --env-file-if-exists=.env scripts/database.js status",
     "db:reset": "node --env-file-if-exists=.env scripts/database.js reset",
