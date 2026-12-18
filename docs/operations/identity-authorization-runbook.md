@@ -112,7 +112,7 @@ HEAD commit. The contract matrix is
 ## Known limitations and deferred decisions
 
 - Seller management routes currently authorize against `shops.owner_user_id`. Although the schema supports `shop_memberships` managers, delegated manager capabilities are not implemented or exposed by seller routes.
-- Seller catalogue create/read/update/archive and cursor browsing are implemented and covered. Public catalogue reads, publish/pause, inventory adjustment, order workflows, and notification delivery remain outside this verification runbook's implemented behavior.
+- Seller catalogue create/read/update/archive/publication actions and cursor browsing are implemented and covered. Public catalogue reads, inventory adjustment, order workflows, and notification delivery remain outside this verification runbook's implemented behavior.
 - Account recovery, password reset, refresh tokens, MFA, external identity providers, and automated role-provisioning workflows are deferred. Do not treat them as available.
 - Administrator access is restricted to named application-review operations. There is no general administrator bypass for seller-owned shops or listings.
 

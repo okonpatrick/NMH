@@ -166,10 +166,14 @@ export function registerRoutes(modules) {
     ),
     route(
       "POST",
-      /^\/v1\/seller\/shops\/[^/]+\/listings\/[^/]+\/publication$/,
+      /^\/v1\/seller\/shops\/([^/]+)\/listings\/([^/]+)\/publication$/,
       modules.catalogue,
       "setPublication",
-      { roles: ["seller"] },
+      {
+        requiresJsonBody: true,
+        roles: ["seller"],
+        pathParamNames: ["shopId", "listingId"],
+      },
     ),
     route(
       "GET",

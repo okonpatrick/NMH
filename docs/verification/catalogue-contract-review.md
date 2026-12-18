@@ -38,9 +38,9 @@ The listing lifecycle implemented and covered by this task is:
    from default collection results.
 6. `?status=removed` is the explicit way to browse archived rows.
 
-Publication/pause remains a deferred/stubbed operation unless separately
-implemented. It must not be described as complete catalogue publication
-support.
+Publication/pause is implemented for draft/paused-to-published and
+published-to-paused transitions. Removed listings and invalid transitions
+return `LISTING_STATE_CONFLICT`.
 
 ## Contract comparison
 

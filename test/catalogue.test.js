@@ -48,6 +48,25 @@ function createDatabase() {
         listings.set(id, listing);
         return { rows: [row(listing)] };
       }
+      if (sql.includes('s.status AS "shopStatus"')) {
+        const [listingId, shopId, actorId] = values;
+        const listing = listings.get(listingId);
+        const shop = shops.get(shopId);
+        return {
+          rows: listing?.shopId === shopId && shop?.ownerUserId === actorId
+            ? [{ status: listing.status, shopStatus: shop.status }]
+            : [],
+        };
+      }
+      if (sql.startsWith("UPDATE listings AS l") && sql.includes("s.status = 'active'") && sql.includes("l.status IN ('draft', 'paused')")) {
+        const [listingId, shopId, actorId, nextStatus] = values;
+        const listing = listings.get(listingId);
+        const shop = shops.get(shopId);
+        if (!listing || listing.shopId !== shopId || shop?.ownerUserId !== actorId || shop.status !== "active") return { rows: [] };
+        listing.status = nextStatus;
+        listing.updatedAt = "2026-12-16T12:03:00.000Z";
+        return { rows: [row(listing)] };
+      }
       if (sql.includes("SET status = 'removed'")) {
         const [listingId, shopId, actorId] = values;
         const listing = listings.get(listingId);
@@ -441,6 +460,54 @@ test("catalogue HTTP boundary authenticates, validates, and hides foreign seller
     assert.equal(created.status, 201);
     const listing = await created.json();
     assert.equal(listing.shopId, SHOP_A);
+    const publicationUrl = `${listingsUrl}/${listing.id}/publication`;
+    const publish = await fetch(publicationUrl, {
+      method: "POST",
+      headers: headers(SELLER_A),
+      body: JSON.stringify({ action: "publish" }),
+    });
+    assert.equal(publish.status, 200);
+    assert.equal((await publish.json()).status, "published");
+    const pause = await fetch(publicationUrl, {
+      method: "POST",
+      headers: headers(SELLER_A),
+      body: JSON.stringify({ action: "pause" }),
+    });
+    assert.equal(pause.status, 200);
+    assert.equal((await pause.json()).status, "paused");
+    const invalidPublication = await fetch(publicationUrl, {
+      method: "POST",
+      headers: headers(SELLER_A),
+      body: JSON.stringify({ action: "pause" }),
+    });
+    assert.equal(invalidPublication.status, 409);
+    assert.equal((await invalidPublication.json()).code, "LISTING_STATE_CONFLICT");
+    const duplicateCreate = await fetch(listingsUrl, {
+      method: "POST",
+      headers: headers(SELLER_A),
+      body: JSON.stringify({ slug: "http-apples", title: "Duplicate apples", description: "", unitPrice: "12.50", currency: "NGN" }),
+    });
+    assert.equal(duplicateCreate.status, 409);
+    assert.deepEqual(await duplicateCreate.json(), {
+      type: "about:blank",
+      title: "Listing slug unavailable",
+      status: 409,
+      code: "LISTING_SLUG_UNAVAILABLE",
+    });
+    const secondCreate = await fetch(listingsUrl, {
+      method: "POST",
+      headers: headers(SELLER_A),
+      body: JSON.stringify({ slug: "http-bananas", title: "HTTP Bananas", description: "", unitPrice: "8", currency: "NGN" }),
+    });
+    assert.equal(secondCreate.status, 201);
+    const secondListing = await secondCreate.json();
+    const duplicateUpdate = await fetch(`${listingsUrl}/${listing.id}`, {
+      method: "PATCH",
+      headers: headers(SELLER_A, "application/merge-patch+json"),
+      body: JSON.stringify({ slug: secondListing.slug }),
+    });
+    assert.equal(duplicateUpdate.status, 409);
+    assert.equal((await duplicateUpdate.json()).code, "LISTING_SLUG_UNAVAILABLE");
     const foreignListingResponse = await fetch(`${baseUrl}/v1/seller/shops/${SHOP_B}/listings`, {
       method: "POST",
       headers: headers(SELLER_B),
@@ -474,7 +541,7 @@ test("catalogue HTTP boundary authenticates, validates, and hides foreign seller
     assert.equal(invalidUpdate.status, 422);
     assert.equal((await invalidUpdate.json()).code, "VALIDATION_FAILED");
     assert.equal(database.listings.get(listing.id).title, "Updated HTTP Apples");
-    assert.equal(database.listings.get(listing.id).status, "draft");
+    assert.equal(database.listings.get(listing.id).status, "paused");
     for (const request of [
       () => fetch(`${listingsUrl}/${listing.id}`, { headers: headers(SELLER_B) }),
       () => fetch(`${listingsUrl}/${listing.id}`, { method: "PATCH", headers: headers(SELLER_B, "application/merge-patch+json"), body: JSON.stringify({ title: "Hijacked" }) }),
@@ -493,8 +560,8 @@ test("catalogue HTTP boundary authenticates, validates, and hides foreign seller
     assert.equal(await archived.text(), "");
     assert.equal(database.listings.get(listing.id).status, "removed");
     assert.deepEqual(
-      (await (await fetch(listingsUrl, { headers: headers(SELLER_A) })).json()).data,
-      [],
+      (await (await fetch(listingsUrl, { headers: headers(SELLER_A) })).json()).data.map(({ id }) => id),
+      [secondListing.id],
     );
     const removedListings = await fetch(`${listingsUrl}?status=removed`, {
       headers: headers(SELLER_A),
@@ -516,4 +583,52 @@ test("catalogue HTTP boundary authenticates, validates, and hides foreign seller
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }
+});
+
+test("listing publication actions enforce lifecycle transitions", async () => {
+  const database = createDatabase();
+  const catalogue = createCatalogueService({ database });
+  const actor = { userId: SELLER_A, roles: ["seller"] };
+  const listing = await catalogue.createListing({
+    actor,
+    params: { shopId: SHOP_A },
+    body: { slug: "publication-listing", title: "Publication listing", description: "", unitPrice: "5", currency: "NGN" },
+  });
+
+  await assert.rejects(
+    () => catalogue.setPublication({
+      actor,
+      params: { shopId: SHOP_A, listingId: listing.id },
+      body: { action: "pause" },
+    }),
+    { code: "LISTING_STATE_CONFLICT" },
+  );
+  const published = await catalogue.setPublication({
+    actor,
+    params: { shopId: SHOP_A, listingId: listing.id },
+    body: { action: "publish" },
+  });
+  assert.equal(published.status, "published");
+  const paused = await catalogue.setPublication({
+    actor,
+    params: { shopId: SHOP_A, listingId: listing.id },
+    body: { action: "pause" },
+  });
+  assert.equal(paused.status, "paused");
+  await assert.rejects(
+    () => catalogue.setPublication({
+      actor,
+      params: { shopId: SHOP_A, listingId: listing.id },
+      body: { action: "pause" },
+    }),
+    { code: "LISTING_STATE_CONFLICT" },
+  );
+  await assert.rejects(
+    () => catalogue.setPublication({
+      actor,
+      params: { shopId: SHOP_A, listingId: listing.id },
+      body: { action: "publish", unexpected: true },
+    }),
+    { code: "VALIDATION_FAILED" },
+  );
 });

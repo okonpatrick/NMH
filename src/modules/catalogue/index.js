@@ -31,6 +31,33 @@ function inaccessibleListing() {
   return new CatalogueError({ status: 404, code: "NOT_FOUND", title: "Not found" });
 }
 
+function listingStateConflict() {
+  return new CatalogueError({
+    status: 409,
+    code: "LISTING_STATE_CONFLICT",
+    title: "Listing state conflict",
+  });
+}
+
+function validatePublication(body) {
+  if (
+    body === null ||
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    Object.keys(body).some((field) => field !== "action")
+  ) {
+    throw validationError([
+      { code: "INVALID_OBJECT", message: "Request body must contain only action.", pointer: "/" },
+    ]);
+  }
+  if (body.action !== "publish" && body.action !== "pause") {
+    throw validationError([
+      { code: "INVALID_ACTION", message: "Action must be publish or pause.", pointer: "/action" },
+    ]);
+  }
+  return body.action;
+}
+
 function validateListing(body, { creating }) {
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     throw validationError([{ code: "INVALID_OBJECT", message: "Request body must be an object.", pointer: "/" }]);
@@ -243,6 +270,43 @@ export function createCatalogueService({ database } = {}) {
       );
       if (!result.rows.length) throw inaccessibleListing();
     },
-    setPublication: () => notImplemented("catalogue", "setPublication"),
+    async setPublication({ actor, params, body }) {
+      requireSeller(actor);
+      const { shopId, listingId } = params;
+      if (!validId(shopId) || !validId(listingId)) throw inaccessibleListing();
+      const action = validatePublication(body);
+      const current = await database.query(
+        `SELECT l.status, s.status AS "shopStatus"
+         FROM listings AS l
+         JOIN shops AS s ON s.id = l.shop_id
+         WHERE l.id = $1 AND l.shop_id = $2 AND s.owner_user_id = $3`,
+        [listingId, shopId, actor.userId],
+      );
+      if (!current.rows.length) throw inaccessibleListing();
+      const { status, shopStatus } = current.rows[0];
+      const allowed = action === "publish"
+        ? ["draft", "paused"].includes(status) && shopStatus === "active"
+        : action === "pause" && status === "published";
+      if (!allowed) throw listingStateConflict();
+      const nextStatus = action === "publish" ? "published" : "paused";
+      const result = await database.query(
+        `UPDATE listings AS l
+         SET status = $4, updated_at = now()
+         FROM shops AS s
+         WHERE l.id = $1
+           AND l.shop_id = $2
+           AND s.id = l.shop_id
+           AND s.owner_user_id = $3
+           AND s.status = 'active'
+           AND (($5 = 'publish' AND l.status IN ('draft', 'paused'))
+             OR ($5 = 'pause' AND l.status = 'published'))
+         RETURNING l.id, l.shop_id AS "shopId", l.slug, l.title, l.description,
+           l.unit_price::text AS "unitPrice", l.currency, l.status,
+           l.created_at AS "createdAt", l.updated_at AS "updatedAt"`,
+        [listingId, shopId, actor.userId, nextStatus, action],
+      );
+      if (!result.rows.length) throw listingStateConflict();
+      return result.rows[0];
+    },
   });
 }

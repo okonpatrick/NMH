@@ -450,7 +450,6 @@ paths:
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/TemporarilyUnavailable'}
-        '501': {$ref: '#/components/responses/FeatureNotImplemented'}
         default: {$ref: '#/components/responses/Problem'}
 
   /v1/seller/shops/{shopId}/listings/{listingId}/inventory:
