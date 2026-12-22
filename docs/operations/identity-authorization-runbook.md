@@ -2,7 +2,7 @@
 
 ## Local development flow
 
-1. Set `APP_ENV=development`, a loopback `DATABASE_URL` targeting `nmh_dev`, and a non-secret development `AUTH_TOKEN_SECRET` of at least 32 bytes. Run `npm run db:migrate` and `npm run db:seed`. The seed is deterministic and contains fictional customer, seller, and administrator records only; it does not provide passwords.
+1. Run `npm ci`. Set `APP_ENV=development`, a loopback `DATABASE_URL` targeting `nmh_dev`, and a non-secret development `AUTH_TOKEN_SECRET` of at least 32 bytes. Run `npm run db:migrate` and `npm run db:seed`. The seed is deterministic and contains fictional customer, seller, and administrator records only; it does not provide passwords.
 2. Obtain a development credential only through the supported API: register with `POST /v1/identity/register`, then sign in with `POST /v1/identity/sign-in`. Registration creates a customer. To grant that registered account a local-only seller or administrator role, run the guarded provisioning command from the same local `nmh_dev` configuration:
 
    ```powershell
@@ -100,7 +100,22 @@ Every response includes `X-Request-ID`. Preserve that value, route, status, and 
 
 ## Verification
 
-Run `node --test --test-concurrency=1` for role-policy, shop/listing validation, lifecycle, pagination, authenticated API, malformed-input, ownership, and safe persistence-error tests. Run `python -m openapi_spec_validator docs/api/openapi.yaml` to validate the contract. Set `TEST_DATABASE_URL` to a dedicated PostgreSQL database whose name contains `test`, then rerun the Node test command to execute migration-backed relational constraints, duplicate translation, shop transaction rollback, and seller API integration checks. The integration suite creates and removes a uniquely named temporary schema.
+Run `node --test --test-concurrency=1` for role-policy, shop/listing validation, lifecycle, pagination, authenticated API, malformed-input, ownership, and safe persistence-error tests. Run `python -m openapi_spec_validator docs/api/openapi.yaml` to validate the contract. To run migration-backed relational constraints, duplicate translation, shop transaction rollback, and seller API integration checks using the isolated local PostgreSQL service, use the test-only connection below:
+
+```powershell
+npm run test:db:up
+$secureTestPassword = Read-Host "POSTGRES_PASSWORD from compose.test.yaml" -AsSecureString
+$testPassword = [System.Net.NetworkCredential]::new("", $secureTestPassword).Password
+$env:TEST_DATABASE_URL = "postgres://postgres:$testPassword@127.0.0.1:55432/nmh_test"
+Remove-Variable secureTestPassword, testPassword
+npm run test:integration
+Remove-Item Env:TEST_DATABASE_URL
+npm run test:db:down
+```
+
+The prompt reads the disposable test-only password from `compose.test.yaml` without putting it in command history; the connection URL is kept only in the current process environment. The integration suite creates and removes a uniquely named temporary schema. Never set `TEST_DATABASE_URL` to a development or production database. If you use another dedicated PostgreSQL test instance, its database name must contain `test`.
+
+For review submissions, commit and push the verified changes, ensure the tree is clean, then run `npm run verification:package`. Attach `docs/verification/nmh-verification-sources.zip` and its matching SHA-256 manifest. The archive is generated from the exact branch HEAD and contains complete tracked sources, including the shop, authorization, and PostgreSQL integration test files.
 
 For a fresh complete-snapshot submission, commit the review changes, confirm
 the working tree is clean, and run `npm run verification:package`. Submit the

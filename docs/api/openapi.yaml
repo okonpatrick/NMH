@@ -951,7 +951,7 @@ components:
       description: Seller-editable fields only. id, shopId, status, availability, inventory, and timestamps are assigned or derived by the server.
       properties:
         slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 120}
-        title: {type: string, minLength: 1, maxLength: 140, pattern: '^[^\u0000-\u001f\u007f]*[^\s\u0000-\u001f\u007f][^\u0000-\u001f\u007f]*$', description: Trimmed; length is measured in Unicode code points; blank and control-character titles are rejected.}
+        title: {type: string, minLength: 1, maxLength: 140, pattern: '^[^\u0000-\u001f\u007f]*[^\s\u0000-\u001f\u007f][^\u0000-\u001f\u007f]*$', description: Listing title is trimmed before storage; length is measured on the supplied string in Unicode code points. Blank and control-character titles are rejected.}
         description: {type: string, maxLength: 5000, pattern: '^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$', description: Length is measured in Unicode code points; null and other rejected control characters are prohibited.}
         unitPrice: {$ref: '#/components/schemas/Price'}
         currency: {type: string, pattern: '^[A-Z]{3}$'}
@@ -962,7 +962,7 @@ components:
       description: At least one editable field is required. id, shopId, status, availability, inventory, and timestamps are server-controlled and cannot be changed here.
       properties:
         slug: {type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', minLength: 2, maxLength: 120}
-        title: {type: string, minLength: 1, maxLength: 140, pattern: '^[^\u0000-\u001f\u007f]*[^\s\u0000-\u001f\u007f][^\u0000-\u001f\u007f]*$', description: Trimmed; length is measured in Unicode code points; blank and control-character titles are rejected.}
+        title: {type: string, minLength: 1, maxLength: 140, pattern: '^[^\u0000-\u001f\u007f]*[^\s\u0000-\u001f\u007f][^\u0000-\u001f\u007f]*$', description: Listing title is trimmed before storage; length is measured on the supplied string in Unicode code points. Blank and control-character titles are rejected.}
         description: {type: string, maxLength: 5000, pattern: '^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$', description: Length is measured in Unicode code points; null and other rejected control characters are prohibited.}
         unitPrice: {$ref: '#/components/schemas/Price'}
         currency: {type: string, pattern: '^[A-Z]{3}$'}

@@ -1,71 +1,59 @@
 # Catalogue ownership verification receipt
 
-Tested branch: `sprint/month-02-2-d88b9711`
+Branch: `sprint/month-02-2-d88b9711`
 
-Tested and reviewed executable-source revision: `0ebd120c8ef2d5adad74fed8a96711f590bfc7a1`
+The commit and archive SHA-256 for the complete review snapshot are recorded
+by `docs/verification/nmh-verification-sources.sha256.txt` after the changes
+are committed. Run `npm run verification:package` from the clean branch HEAD;
+the ZIP contains all tracked source files, including unchanged test sources.
 
-This receipt was rerun at this revision on 2026-12-17. A receipt-only follow-up commit may update this document; it does not change executable test or implementation sources.
+## Environment and commands
 
-## Environment
+- Windows; Node.js `v22.19.0`; npm `11.6.1`.
+- `TEST_DATABASE_URL` is unset. `npm run test:db:up` cannot run because Docker
+  is unavailable, and the local PostgreSQL port is not listening.
 
-- Docker Desktop: `4.102.0`
-- Docker Engine: `29.10.1`
-- Database container: `nmh-postgres-test`
-- Container image: `postgres:18`
-- PostgreSQL: `18.7`
-- Database: disposable `nmh_test` (the database name contains `test`)
-- `TEST_DATABASE_URL`: set only in the test process to the dedicated disposable test database; credentials are intentionally not recorded here
-
-## Commands
-
-From the repository root:
+Commands executed from the repository root:
 
 ```powershell
-node --test --test-concurrency=1 test/database.integration.test.js
-node --test --test-concurrency=1
+node --test --test-concurrency=1 test/catalogue.test.js test/authorization.test.js test/openapi-contract.test.js test/database.integration.test.js
+npm test
 python -m openapi_spec_validator docs/api/openapi.yaml
 git diff --check
 ```
-
-The full Node suite was run with `TEST_DATABASE_URL` set to the dedicated Docker test database. The integration run was also run with that variable set.
 
 ## Results
 
 | Check | Result |
 | --- | --- |
-| PostgreSQL integration | 1 passed, 0 failed, 0 skipped |
-| Full Node suite | 50 passed, 0 failed, 0 skipped |
+| Focused catalogue, authorization, OpenAPI, and integration test files | 12 passed, 0 failed, 1 skipped |
+| Full Node suite | TAP: 51 passed, 0 failed, 1 skipped; process exit status 1 |
 | OpenAPI validation | `docs/api/openapi.yaml: OK` |
 | Whitespace/diff check | passed |
+| Live PostgreSQL integration | Not run; the database test is skipped without `TEST_DATABASE_URL` |
 
-The PostgreSQL run applied migrations `001`–`006` and exercised the database API fixture in the test. No skip is present in this result.
+The aggregate Node runner exit status is anomalous: all TAP cases report
+success or skip, and each of the 10 discovered test files passes when run
+individually (with the database test skipped). This status remains unresolved
+and is not reported as a successful full-suite command.
 
-## Review source manifest
+The PostgreSQL integration evidence is also incomplete in this environment.
+`npm run test:db:up` reported that `docker` is not recognized. No database URL
+was available, so no migration-backed result is claimed here. Use the
+dedicated test database procedure in the [runbook](../operations/identity-authorization-runbook.md)
+and replace this section with the current result once it has run.
 
-The following complete files are part of this branch and are the authoritative source for the claims above:
+## Complete source coverage
 
-- Unit, service, and HTTP tests: [test/shops.test.js](../../test/shops.test.js), [test/catalogue.test.js](../../test/catalogue.test.js), [test/authorization.test.js](../../test/authorization.test.js)
-- Real PostgreSQL/API integration: [test/database.integration.test.js](../../test/database.integration.test.js)
-- HTTP route boundary: [src/http/routes.js](../../src/http/routes.js)
-- Shop and catalogue implementations: [src/modules/shops/index.js](../../src/modules/shops/index.js), [src/modules/catalogue/index.js](../../src/modules/catalogue/index.js)
-- Published API contract: [docs/api/openapi.yaml](../api/openapi.yaml)
-- Verification narrative: [sprint-month-02-2-catalogue-ownership.md](./sprint-month-02-2-catalogue-ownership.md)
+The review archive must be attached with its matching manifest and commit.
+`git archive` includes complete tracked files rather than excerpts, including:
 
-The source files and this receipt should be included together when the submitted snapshot is reviewed. This receipt records observed results; it does not replace the linked executable sources. The complete executable files are UTF-8 text already tracked by this repository, and should be included directly rather than represented by a binary archive.
+- [Shop unit and HTTP API tests](../../test/shops.test.js)
+- [Catalogue unit and HTTP API tests](../../test/catalogue.test.js)
+- [Authorization policy tests](../../test/authorization.test.js)
+- [PostgreSQL integration tests](../../test/database.integration.test.js)
+- [OpenAPI route and title-contract test](../../test/openapi-contract.test.js)
+- [Shop and catalogue implementation](../../src/modules/shops/index.js), [catalogue implementation](../../src/modules/catalogue/index.js), and [API specification](../api/openapi.yaml)
 
-## Review source identity
-
-At the reviewed head, the authoritative source files have these SHA-256 hashes:
-
-| SHA-256 | File |
-| --- | --- |
-| `6650571c6684dec69d524ef92f3e72845c73e0adc5b7ddf91e1fdc549ec137ed` | `test/shops.test.js` |
-| `1696b127392114a2393e527ce11c8f56626d14ba735eff09aac6363fb162f85c` | `test/catalogue.test.js` |
-| `6a65a7b3719cd54e7e7735bd012cad69de130178542d44a259f0372e637914a9` | `test/authorization.test.js` |
-| `d7efbfc13f58875fad6bbba56d3ddb97744c2288c6bb32cbe87bd7cece0b69bd` | `test/database.integration.test.js` |
-| `52e91459cae263d08de3e53c540689aa769d0124e4618a489add40e3827f973a` | `src/http/routes.js` |
-| `ab0eb6226dde0e979db8b4de41fd184869e2caeb0a6389af44b0e49b80747921` | `src/modules/shops/index.js` |
-| `0cfa6eba903f619ccda6efcf532763acbabdd4b75ddfabd7525546684f419df8` | `src/modules/catalogue/index.js` |
-| `4446dd41d0b1930a669029f93ebfb2b92c9fe0a3b3e73f05f36832f5b99a143a` | `docs/api/openapi.yaml` |
-
-Complete files on GitHub: [tests and routes](https://github.com/okonpatrick/NMH/tree/0ebd120c8ef2d5adad74fed8a96711f590bfc7a1), [OpenAPI](https://github.com/okonpatrick/NMH/blob/0ebd120c8ef2d5adad74fed8a96711f590bfc7a1/docs/api/openapi.yaml).
+The linked repository sources are authoritative. The archive manifest identifies
+the exact committed HEAD and the SHA-256 of the full source snapshot.

@@ -17,15 +17,28 @@ The local development seed in `db/seeds/local_development.sql` provides two fict
 
 ## Source assertions and contract comparison
 
+The complete current sources for the unit, shop API, authorization, and database
+integration tests are tracked files. For review, the clean-HEAD package
+described in the [contract matrix](./catalogue-contract-review.md) includes all
+tracked files, including those unchanged test sources; submit the archive and
+its matching hash manifest so the evidence is reviewable as a complete source
+snapshot.
+
 The following are existing executable assertions, not planned scenarios:
 
 - [Shop unit and HTTP tests](../../test/shops.test.js#L331): `shop creation, reads, and updates are scoped to the verified seller` checks `201` creation, owner membership, own `200` reads/updates, non-seller `403`, foreign/missing `404` equivalence, unchanged data after denial, and redacted ownership logs. The test at [line 448](../../test/shops.test.js#L448) checks invalid/missing fields and forged owner input return `422`, duplicate create/update returns `409 SHOP_SLUG_UNAVAILABLE`, and validation does not write a shop. [Persistence tests](../../test/shops.test.js#L567) check generic `500` rollback and known `23514` translation.
-- [Catalogue service tests](../../test/catalogue.test.js#L98) check owner create/list/read/update, reject other-owner and wrong-parent create/read/update/archive with `NOT_FOUND`, and confirm archived listings are hidden by default but returned by `status=removed`. [Validation and pagination tests](../../test/catalogue.test.js#L180) check stable order, cursor scope to shop/status/page size, page boundaries, invalid controls, and that malformed cursors do not issue another query. The [validation test](../../test/catalogue.test.js#L262) checks invalid listing fields are rejected before writes and duplicate slugs map to a conflict.
-- [Catalogue HTTP test](../../test/catalogue.test.js#L376) checks unauthenticated and non-seller denial, an owned empty page, missing/foreign shop equivalence, malformed JSON/query/body, create/read/update/archive responses, duplicate/status filtering, and foreign seller read/update/archive attempts returning `404` without mutation.
+- [Catalogue service tests](../../test/catalogue.test.js#L98) check owner create/list/read/update, reject other-owner and wrong-parent create/read/update/archive with `NOT_FOUND`, and confirm archived listings are hidden by default but returned by `status=removed`. [Validation and pagination tests](../../test/catalogue.test.js#L180) check stable order, cursor scope to shop/status/page size, page boundaries, invalid controls, and that malformed cursors do not issue another query. The [validation test](../../test/catalogue.test.js#L281) checks invalid listing fields are rejected before writes and duplicate slugs map to a conflict.
+- [Catalogue HTTP test](../../test/catalogue.test.js#L422) checks unauthenticated and non-seller denial, an owned empty page, missing/foreign shop equivalence, malformed JSON/query/body, create/read/update/archive responses, duplicate/status filtering, and foreign seller read/update/archive attempts returning `404` without mutation.
 - [Authorization policy tests](../../test/authorization.test.js#L11) enumerate allowed and denied role capabilities. The ownership test at [line 35](../../test/authorization.test.js#L35) allows the matching seller/shop, rejects a different seller with `404`, rejects customer/administrator with `403`, and verifies no ownership query is made for those role denials.
 - [PostgreSQL API fixture](../../test/database.integration.test.js#L493) creates two sellers with separately owned shops, creates three listings, verifies persisted shop ownership and stable three-page cursor traversal, malformed cursor `400`, duplicate listing `409 LISTING_SLUG_UNAVAILABLE`, cross-seller detail/update/archive `404`, and soft-archive filtering. The database test at [line 628](../../test/database.integration.test.js#L628) applies migrations and directly asserts listing foreign-key, slug/value, status, and non-negative price constraints. The integration rollback assertion at [line 446](../../test/database.integration.test.js#L446) verifies a failed transactional approval leaves the application pending and creates no seller role, shop, or audit row.
 
 Contract comparison against [`src/http/routes.js`](../../src/http/routes.js) and the service implementations in [`src/modules/shops/index.js`](../../src/modules/shops/index.js) and [`src/modules/catalogue/index.js`](../../src/modules/catalogue/index.js) confirms the implemented seller paths, methods, body media types, and success shapes: shop `POST`/`PATCH` return `201`/`200`; listing `POST`/`GET`/`PATCH`/`DELETE` return `201`/`200`/`200`/`204`; listing publication `POST` returns `200` for valid publish/pause transitions; seller collection returns `{data, page}` with default size 20, optional `nextCursor`, and stable `createdAt, id` ordering. The HTTP tests assert representative `400`, `403`, `404`, `409`, `422`, and `500` responses. OpenAPI now omits `503` from implemented shop/catalogue routes (unexpected persistence failures are `500` here), omits an archive `409` (repeated archive is `204`), and documents `501 FEATURE_NOT_IMPLEMENTED` for registered but stubbed public and inventory operations.
+
+Listing titles are length-checked on the supplied string in Unicode code points
+before trimming for storage, matching both request schemas' `maxLength: 140`
+and control-character pattern. Service and HTTP tests cover exactly 140
+multibyte code points, a 141-character string whose extra character is trailing
+whitespace, and control characters at the start and inside a title.
 
 ### Source excerpts
 
@@ -109,14 +122,14 @@ node --test --test-concurrency=1 test/database.integration.test.js
 
 The integration test applies the migration chain inside a uniquely named temporary schema and drops that schema afterward. Never point it at a development or production database.
 
-Executed against Docker Desktop 4.102.0 / Docker Engine 29.10.1 with the disposable `nmh-postgres-test` container (PostgreSQL 18.7, database `nmh_test`) and `TEST_DATABASE_URL` set in the test process:
+Latest local verification in this checkout:
 
-- `node --test --test-concurrency=1 test/database.integration.test.js`: 1 test passed, 0 failed, 0 skipped.
-- `node --test --test-concurrency=1`: 50 tests passed, 0 failed, 0 skipped.
+- `node --test --test-concurrency=1 test/catalogue.test.js test/authorization.test.js test/openapi-contract.test.js test/database.integration.test.js`: 12 passed, 0 failed, 1 skipped. The skip is the PostgreSQL-only integration test because `TEST_DATABASE_URL` is unset.
+- `npm test`: TAP reports 51 passed, 0 failed, 1 skipped; the process nevertheless exits with status 1. Each of the 10 discovered test files passes when run separately (the PostgreSQL test is skipped). This aggregate exit-status discrepancy remains unresolved.
 - `python -m openapi_spec_validator docs/api/openapi.yaml`: `OK`.
-- Migrations `001`–`006` applied in the integration test's temporary schema.
+- `git diff --check`: passed.
 
-The test URL and password are local disposable-test credentials and are not stored in the repository or this document.
+The PostgreSQL integration test has not been run against a live database in this checkout. `npm run test:db:up` could not start the documented disposable service because Docker is unavailable, and no PostgreSQL listener or `TEST_DATABASE_URL` is present. Do not treat the skipped test as database integration evidence. The test source still contains the migration, constraint, persistence-translation, rollback, and authenticated API assertions and must be run using the dedicated test database described in the runbook.
 
 An independent [test receipt](./catalogue-ownership-test-results.md) records the commands, environment, pass/skip counts, and complete source manifest for review.
 
@@ -129,7 +142,7 @@ An independent [test receipt](./catalogue-ownership-test-results.md) records the
 - Multi-step shop creation is atomic: a failed membership write leaves no shop or membership behind.
 - Unexpected persistence faults return a generic `500 INTERNAL_ERROR`. Operators correlate with `X-Request-ID` and safe fields on `persistence.failure_translated` or `persistence.operation_failed` (`operation`, `resource_type`, `outcome`, `failure_category`, `error_code`, sanitized `database_error_code`); logs exclude SQL, bodies, credentials, and personal values.
 
-The real PostgreSQL assertions described above execute against PostgreSQL when `TEST_DATABASE_URL` names a dedicated database containing `test`. Set the variable in each new terminal/session and keep Docker Desktop running for the container-backed run.
+The real PostgreSQL assertions described above require a dedicated database containing `test`. The current checkout has not produced live PostgreSQL results; use the runbook's disposable test database setup and update the receipt after a successful integration run.
 
 ## Remaining scope
 

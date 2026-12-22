@@ -930,6 +930,12 @@ test(
       await assertConstraintViolation(client, "listings_title_length", () =>
         client.query("UPDATE listings SET title = repeat('x', 141) WHERE id = $1", [listingA]),
       );
+      await assertConstraintViolation(client, "listings_title_length", () =>
+        client.query("UPDATE listings SET title = $2 WHERE id = $1", [
+          listingA,
+          `${"x".repeat(140)} `,
+        ]),
+      );
       await client.query(
         "UPDATE listings SET description = repeat('🍎', 5000) WHERE id = $1",
         [listingA],

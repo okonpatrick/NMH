@@ -60,7 +60,10 @@ test("listing ownership decision requires both seller role and matching shop sco
       { status: 403, code: "FORBIDDEN" },
     );
   }
-  assert.equal(calls.length, 2);
+  assert.deepEqual(calls, [
+    [listingId, shopId, owner.userId],
+    [listingId, shopId, otherSeller.userId],
+  ]);
 });
 
 test("local role provisioning accepts only explicit supported roles", () => {

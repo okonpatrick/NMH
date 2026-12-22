@@ -79,8 +79,9 @@ function validateListing(body, { creating }) {
     else values.slug = slug;
   }
   if (Object.hasOwn(body, "title")) {
-    const title = typeof body.title === "string" ? body.title.trim() : "";
-    if (!title || [...title].length > 140 || /[\u0000-\u001f\u007f]/.test(title)) errors.push({ code: "INVALID_TITLE", message: "Listing title must contain 1 to 140 printable characters.", pointer: "/title" });
+    const suppliedTitle = typeof body.title === "string" ? body.title : "";
+    const title = suppliedTitle.trim();
+    if (!title || [...suppliedTitle].length > 140 || /[\u0000-\u001f\u007f]/.test(suppliedTitle)) errors.push({ code: "INVALID_TITLE", message: "Listing title must contain 1 to 140 printable characters.", pointer: "/title" });
     else values.title = title;
   }
   if (Object.hasOwn(body, "description")) {
